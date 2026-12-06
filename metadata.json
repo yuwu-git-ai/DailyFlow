@@ -1,0 +1,6 @@
+{
+  "name": "日记清单",
+  "description": "全能每日任务清单、智能记账本与随心日记App，支持锁屏任务浮窗管理、专属记账计算键盘与补账模式、草稿自动保存、密码隐私锁及单文件JSON备份迁移。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
