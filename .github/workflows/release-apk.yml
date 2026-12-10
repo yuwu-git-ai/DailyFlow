@@ -2,14 +2,21 @@ name: Release DailyFlow APK
 
 on:
   push:
+    branches:
+      - main
+      - master
     tags:
       - 'v*'
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag (e.g. v2.6)'
-        required: true
-        default: 'v2.6'
+        description: '可选 Release 标签（留空则自动读取 app/build.gradle.kts 中的 versionName）'
+        required: false
+        default: ''
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -32,14 +39,25 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Determine release tag
+      - name: Determine version and release tag
         id: meta
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "tag=${{ github.event.inputs.release_tag }}" >> "$GITHUB_OUTPUT"
+          VERSION_NAME=$(sed -n 's/.*versionName *= *"\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)
+          VERSION_CODE=$(sed -n 's/.*versionCode *= *\([0-9]*\).*/\1/p' app/build.gradle.kts | head -n 1)
+          INPUT_TAG="${{ github.event.inputs.release_tag }}"
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
           else
-            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            TAG="v${VERSION_NAME}"
           fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest
@@ -60,15 +78,17 @@ jobs:
             echo "apk_path=DailyFlow-${TAG}.apk" >> "$GITHUB_OUTPUT"
             echo "build_type=Release 正式签名版" >> "$GITHUB_OUTPUT"
           else
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+            if [ ! -f debug.keystore ]; then
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
             ./gradlew :app:assembleDebug
             cp app/build/outputs/apk/debug/app-debug.apk "DailyFlow-${TAG}-debug.apk"
             echo "apk_path=DailyFlow-${TAG}-debug.apk" >> "$GITHUB_OUTPUT"
@@ -81,7 +101,11 @@ jobs:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: DailyFlow ${{ steps.meta.outputs.tag }}
           body: |
-            自动构建发布 (${{ steps.build.outputs.build_type }})
+            - 版本：`v${{ steps.meta.outputs.version_name }}` (`versionCode: ${{ steps.meta.outputs.version_code }}`)
+            - 提交：`${{ steps.meta.outputs.short_sha }}`
+            - 构建类型：${{ steps.build.outputs.build_type }}
+
             请直接下载下方 `.apk` 安装包安装。
           files: ${{ steps.build.outputs.apk_path }}
           generate_release_notes: true
+          make_latest: true

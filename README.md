@@ -53,10 +53,10 @@ export KEY_PASSWORD="你的密码"
 
 ---
 
-## GitHub 自动发版（一键发布 Releases）
+## GitHub 自动发版（自动发布 Releases）
 
 仓库已内置 `.github/workflows/release-apk.yml`：
-1. **自动构建发布**：在 GitHub 网页端 **Actions -> Release DailyFlow APK -> Run workflow**（或推送 `v2.8` 等 `v*` 标签），会自动运行单元测试、打 APK 并发布到 **Releases**。
+1. **推送代码自动发布**：每次将代码推送或同步到 `main` / `master` 分支（或推送 `v*` 标签、或在 GitHub **Actions -> Release DailyFlow APK -> Run workflow** 手动触发）时，都会自动读取 `app/build.gradle.kts` 中的版本号、运行单元测试、打包 APK 并发布/更新到 GitHub **Releases**（标记为 Latest）。
 2. **可选正式签名**：在仓库 **Settings -> Secrets and variables -> Actions** 中添加以下 3 个 Secret，即可自动产出正式签名版 APK（未配置时默认产出 Debug 测试包）：
    - `KEYSTORE_BASE64`：`base64 -w 0 my-upload-key.jks` 的输出内容
    - `STORE_PASSWORD`：密钥库密码
