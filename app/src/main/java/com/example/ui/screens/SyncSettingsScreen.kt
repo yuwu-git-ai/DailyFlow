@@ -961,7 +961,38 @@ private fun VersionEvolutionCard() {
     val entries = remember {
         listOf(
             VersionEvolutionEntry(
-                version = "v2.6 (当前版本)",
+                version = "v2.9 (当前版本)",
+                date = "Schema v8 · DB v10",
+                highlights = listOf(
+                    "新增「课程 / 大计划」总览视图：支持把学期初布置的小组作业、报告、考试归入同一计划，点开按「有截止日待办 / 无截止日待定 / 已完成」三组清晰管理",
+                    "周期任务升级为「一次性 / 每天打卡 / 每周循环」三模式：每日习惯跨天零点自动重置未完成，支持每日/每周连击天数（🔥 连续X天/周）统计",
+                    "新增周期固定时间防忘提醒（每日 HH:mm 或每周固定星期几 HH:mm 循环触发，已完成自动跳过）",
+                    "新增临近截止自动高亮倒计时（72小时内/已逾期）与「临近截止自动推上锁屏浮窗」开关"
+                )
+            ),
+            VersionEvolutionEntry(
+                version = "v2.8",
+                date = "Schema v7 · DB v9",
+                highlights = listOf(
+                    "作业/任务支持拆分多条子任务，卡片上可直接展开逐项勾选并显示进度条",
+                    "新增预设学习科目标签（高数、英语、专业课、物理、政治、编程），「布置新一周」支持按科目一键勾选整科作业",
+                    "单条或批量开启新一周时，可顺手修改本周备注内容与截止日期，同时自动重置全部子任务为未完成",
+                    "记账 AA 拼单模式删去「对半四舍五入(元)」快捷按钮，保留精确对半、多人分摊与自由输入"
+                )
+            ),
+            VersionEvolutionEntry(
+                version = "v2.7",
+                date = "Schema v6 · DB v8",
+                highlights = listOf(
+                    "自定义标签支持随时删除，并持久化屏蔽已删除的旧标签避免回弹",
+                    "成长日历详情页移除待办清单完成展示，聚焦成长打卡、日记与收支复盘",
+                    "新增「每周循环作业」模式：支持单条 ↻ 或顶部「布置新一周」一键重置未完成并顺延 7 天，无需删了重输",
+                    "新增记账「AA 拼单模式」：支持跨账户垫付并按一笔净支出入账，同步更新双账户余额",
+                    "移除语音转文字输入入口，保持界面简洁专注"
+                )
+            ),
+            VersionEvolutionEntry(
+                version = "v2.6",
                 date = "Schema v5 · DB v7",
                 highlights = listOf(
                     "精简图片附件功能与冗余依赖，导出 JSON 结构更纯净（兼容导入旧版备份）",
@@ -1000,7 +1031,7 @@ private fun VersionEvolutionCard() {
                 version = "v1.0 ~ v2.1",
                 date = "Initial Release",
                 highlights = listOf(
-                    "上线每日任务清单、成长日历打卡、随心心情日记三大核心模块及语音转文字"
+                    "上线每日任务清单、成长日历打卡、随心心情日记三大核心模块"
                 )
             )
         )
@@ -1049,7 +1080,7 @@ private fun VersionEvolutionCard() {
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "当前：DailyFlow v2.6 · 记录每次升级新增特性",
+                            text = "当前：DailyFlow v2.9 · 记录每次升级新增特性",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

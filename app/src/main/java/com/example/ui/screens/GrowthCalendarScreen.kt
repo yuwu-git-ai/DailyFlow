@@ -44,7 +44,6 @@ fun GrowthCalendarScreen(
     modifier: Modifier = Modifier
 ) {
     val growthLogs by viewModel.allGrowthLogs.collectAsState()
-    val allTasks by viewModel.allTasks.collectAsState()
     val allDiaries by viewModel.allDiaries.collectAsState()
     val allAccounting by viewModel.allAccountingRecords.collectAsState()
 
@@ -95,32 +94,6 @@ fun GrowthCalendarScreen(
 
     // Selected day data
     val selectedGrowthLog = growthMap[selectedDateString]
-
-    // Tasks completed on selected date
-    val tasksOnSelectedDate = remember(allTasks, selectedDateString) {
-        val cal = Calendar.getInstance()
-        allTasks.filter { task ->
-            if (task.completedAt != null) {
-                cal.timeInMillis = task.completedAt
-                val formatted = String.format(
-                    "%04d-%02d-%02d",
-                    cal.get(Calendar.YEAR),
-                    cal.get(Calendar.MONTH) + 1,
-                    cal.get(Calendar.DAY_OF_MONTH)
-                )
-                formatted == selectedDateString
-            } else if (task.dueDate != null) {
-                cal.timeInMillis = task.dueDate
-                val formatted = String.format(
-                    "%04d-%02d-%02d",
-                    cal.get(Calendar.YEAR),
-                    cal.get(Calendar.MONTH) + 1,
-                    cal.get(Calendar.DAY_OF_MONTH)
-                )
-                formatted == selectedDateString
-            } else false
-        }
-    }
 
     // Diary on selected date
     val diaryOnSelectedDate = remember(allDiaries, selectedDateString) {
@@ -566,35 +539,6 @@ fun GrowthCalendarScreen(
                                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("立即记录该日成果与打分")
-                            }
-                        }
-                    }
-
-                    // Linked Tasks on this day
-                    if (tasksOnSelectedDate.isNotEmpty()) {
-                        Divider(thickness = 0.5.dp)
-                        Text(
-                            text = "📋 当日完成/待办任务 (${tasksOnSelectedDate.size})",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = IndigoPrimary
-                        )
-                        tasksOnSelectedDate.forEach { task ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (task.isCompleted) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                                    contentDescription = null,
-                                    tint = if (task.isCompleted) TealSecondary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = task.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium
-                                )
                             }
                         }
                     }

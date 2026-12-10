@@ -13,6 +13,15 @@ data class TaskDraft(
     val hasReminder: Boolean = false,
     val reminderTime: Long? = null,
     val showOnLockScreen: Boolean = false,
+    val isWeeklyTask: Boolean = false,
+    val subtasksJson: String = "[]",
+    val planId: Long = 0L,
+    val repeatType: String = "NONE",
+    val repeatReminderEnabled: Boolean = false,
+    val repeatReminderDayOfWeek: Int = 5,
+    val repeatReminderHour: Int = 20,
+    val repeatReminderMinute: Int = 0,
+    val autoPinOnDue: Boolean = false,
     val savedAt: Long = System.currentTimeMillis()
 )
 
@@ -45,6 +54,15 @@ object DraftStorage {
             put("hasReminder", draft.hasReminder)
             put("reminderTime", draft.reminderTime ?: JSONObject.NULL)
             put("showOnLockScreen", draft.showOnLockScreen)
+            put("isWeeklyTask", draft.isWeeklyTask)
+            put("subtasksJson", draft.subtasksJson)
+            put("planId", draft.planId)
+            put("repeatType", draft.repeatType)
+            put("repeatReminderEnabled", draft.repeatReminderEnabled)
+            put("repeatReminderDayOfWeek", draft.repeatReminderDayOfWeek)
+            put("repeatReminderHour", draft.repeatReminderHour)
+            put("repeatReminderMinute", draft.repeatReminderMinute)
+            put("autoPinOnDue", draft.autoPinOnDue)
             put("savedAt", draft.savedAt)
         }
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -68,6 +86,15 @@ object DraftStorage {
                 hasReminder = obj.optBoolean("hasReminder", false),
                 reminderTime = if (obj.isNull("reminderTime")) null else obj.optLong("reminderTime"),
                 showOnLockScreen = obj.optBoolean("showOnLockScreen", false),
+                isWeeklyTask = obj.optBoolean("isWeeklyTask", false),
+                subtasksJson = obj.optString("subtasksJson", "[]"),
+                planId = obj.optLong("planId", 0L),
+                repeatType = obj.optString("repeatType", if (obj.optBoolean("isWeeklyTask", false)) "WEEKLY" else "NONE"),
+                repeatReminderEnabled = obj.optBoolean("repeatReminderEnabled", false),
+                repeatReminderDayOfWeek = obj.optInt("repeatReminderDayOfWeek", 5).coerceIn(1, 7),
+                repeatReminderHour = obj.optInt("repeatReminderHour", 20).coerceIn(0, 23),
+                repeatReminderMinute = obj.optInt("repeatReminderMinute", 0).coerceIn(0, 59),
+                autoPinOnDue = obj.optBoolean("autoPinOnDue", false),
                 savedAt = obj.optLong("savedAt", System.currentTimeMillis())
             )
         } catch (_: Exception) {

@@ -330,7 +330,7 @@ object LockScreenTaskManager {
             try {
                 val app = appContext as? DailyFlowApplication
                 val pending = app?.taskRepository?.getAllSnapshot()
-                    ?.filter { !it.isCompleted && it.showOnLockScreen }
+                    ?.filter { it.shouldDisplayOnLockScreen() }
                     .orEmpty()
                 postNotification(appContext, pending)
             } catch (_: Throwable) {

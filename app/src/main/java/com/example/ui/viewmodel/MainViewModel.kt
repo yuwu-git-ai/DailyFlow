@@ -15,6 +15,8 @@ import com.example.data.model.GrowthLog
 import com.example.data.model.Priority
 import com.example.data.model.SyncDataPayload
 import com.example.data.model.TaskItem
+import com.example.data.model.TaskPlanEntity
+import com.example.data.model.TaskRepeatType
 import com.example.data.repository.AccountingRepository
 import com.example.data.repository.DiaryRepository
 import com.example.data.repository.GenericModuleRepository
@@ -66,6 +68,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val moduleDescriptors: List<AppModuleDescriptor> = moduleRegistry.getDescriptors()
 
     val allTasks: StateFlow<List<TaskItem>> = taskRepository.allTasks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allPlans: StateFlow<List<TaskPlanEntity>> = taskRepository.allPlans
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val allDiaries: StateFlow<List<DiaryEntry>> = diaryRepository.allDiaries
@@ -140,6 +145,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         TagPrefs.ensureInitialized(app)
         viewModelScope.launch(Dispatchers.IO) {
             accountingRepository.ensureDefaultAccountsSeeded()
+            refreshDailyRecurringTasksInternal()
         }
     }
 
@@ -213,29 +219,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // All distinct categories (default + saved tasks/diaries + persisted custom tags)
+    // All distinct categories (preset subject/work tags + saved tasks/diaries + persisted custom tags, excluding deleted tags)
     val availableTags: StateFlow<List<String>> = combine(
         allTasks,
         allDiaries,
-        TagPrefs.customTagsFlow
-    ) { tasks, diaries, persistedTags ->
-        val set = linkedSetOf("工作", "学习", "生活", "健康", "随笔", "财务")
-        persistedTags.forEach { if (it.isNotBlank()) set.add(it.trim()) }
-        tasks.forEach { if (it.categoryTag.isNotBlank()) set.add(it.categoryTag.trim()) }
+        TagPrefs.customTagsFlow,
+        TagPrefs.deletedTagsFlow
+    ) { tasks, diaries, persistedTags, deletedTags ->
+        val set = linkedSetOf<String>()
+        set.addAll(TagPrefs.BUILTIN_TASK_TAGS)
+        persistedTags.forEach { tag ->
+            val clean = tag.trim()
+            if (clean.isNotEmpty() && !deletedTags.contains(clean)) set.add(clean)
+        }
+        tasks.forEach { task ->
+            val clean = task.categoryTag.trim()
+            if (clean.isNotEmpty() && !deletedTags.contains(clean)) set.add(clean)
+        }
         diaries.forEach { d ->
-            d.getTagList().forEach { if (it.isNotBlank()) set.add(it.trim()) }
+            d.getTagList().forEach { tag ->
+                val clean = tag.trim()
+                if (clean.isNotEmpty() && !deletedTags.contains(clean)) set.add(clean)
+            }
         }
         set.toList()
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
-        listOf("工作", "学习", "生活", "健康", "随笔", "财务")
+        TagPrefs.BUILTIN_TASK_TAGS
     )
 
     fun addCustomTag(tag: String) {
         val clean = tag.trim()
         if (clean.isEmpty()) return
         TagPrefs.addCustomTag(app, clean)
+        scheduleAutoBackup()
+    }
+
+    fun deleteCustomTag(tag: String) {
+        val clean = tag.trim()
+        if (clean.isEmpty() || TagPrefs.isBuiltInTag(clean)) return
+        TagPrefs.removeCustomTag(app, clean)
+        if (_selectedTag.value == clean) {
+            _selectedTag.value = null
+        }
         scheduleAutoBackup()
     }
 
@@ -279,6 +306,72 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshBackupMeta()
     }
 
+    fun refreshDailyRecurringTasksIfNeeded() {
+        viewModelScope.launch(Dispatchers.IO) {
+            refreshDailyRecurringTasksInternal()
+        }
+    }
+
+    private suspend fun refreshDailyRecurringTasksInternal() {
+        val now = System.currentTimeMillis()
+        var changed = false
+        taskRepository.getAllSnapshot().forEach { task ->
+            val refreshed = TaskItem.applyDailyCrossDayRefresh(task, now)
+            if (refreshed != null) {
+                taskRepository.update(refreshed)
+                ReminderScheduler.scheduleOrUpdateTaskAlarms(app, refreshed)
+                changed = true
+            }
+        }
+        if (changed) {
+            scheduleAutoBackup()
+            LockScreenTaskManager.refreshNotificationAsync(app)
+        }
+    }
+
+    // Plan CRUD (课程 / 长期大计划)
+    fun savePlan(
+        id: Long = 0L,
+        title: String,
+        description: String,
+        emoji: String,
+        categoryTag: String
+    ) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) return
+        viewModelScope.launch {
+            val cleanTag = categoryTag.trim().ifBlank { "学习" }
+            if (!TagPrefs.getDeletedTags(app).contains(cleanTag)) {
+                TagPrefs.addCustomTag(app, cleanTag)
+            }
+            val now = System.currentTimeMillis()
+            val existing = if (id > 0L) taskRepository.getPlanById(id) else null
+            val plan = TaskPlanEntity(
+                id = id,
+                title = cleanTitle,
+                description = description.trim(),
+                emoji = emoji.ifBlank { "📘" },
+                categoryTag = cleanTag,
+                isArchived = existing?.isArchived ?: false,
+                createdAt = existing?.createdAt ?: now,
+                updatedAt = now
+            )
+            if (id == 0L) {
+                taskRepository.insertPlan(plan)
+            } else {
+                taskRepository.updatePlan(plan)
+            }
+            scheduleAutoBackup()
+        }
+    }
+
+    fun deletePlan(plan: TaskPlanEntity) {
+        viewModelScope.launch {
+            taskRepository.deletePlanAndUnbindTasks(plan)
+            scheduleAutoBackup()
+        }
+    }
+
     // Task CRUD
     fun saveTask(
         id: Long = 0,
@@ -289,14 +382,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         reminderTime: Long?,
         priority: Priority,
         categoryTag: String,
-        showOnLockScreen: Boolean = false
+        showOnLockScreen: Boolean = false,
+        isWeeklyTask: Boolean = false,
+        subtasksJson: String = "[]",
+        planId: Long = 0L,
+        repeatType: TaskRepeatType = if (isWeeklyTask) TaskRepeatType.WEEKLY else TaskRepeatType.NONE,
+        repeatReminderEnabled: Boolean = false,
+        repeatReminderDayOfWeek: Int = 5,
+        repeatReminderHour: Int = 20,
+        repeatReminderMinute: Int = 0,
+        autoPinOnDue: Boolean = false
     ) {
         viewModelScope.launch {
             val cleanTag = categoryTag.trim().ifBlank { "日常" }
-            if (cleanTag.isNotEmpty()) {
+            if (cleanTag.isNotEmpty() && !TagPrefs.getDeletedTags(app).contains(cleanTag)) {
                 TagPrefs.addCustomTag(app, cleanTag)
             }
             val existing = if (id > 0L) taskRepository.getTaskById(id) else null
+            val normalizedSubtasksJson = TaskItem.encodeSubtasksJson(TaskItem.decodeSubtasksJson(subtasksJson))
+            val effectiveWeekly = repeatType == TaskRepeatType.WEEKLY
             val task = TaskItem(
                 id = id,
                 title = title.trim(),
@@ -310,7 +414,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 categoryTag = cleanTag,
                 createdAt = existing?.createdAt ?: System.currentTimeMillis(),
                 isArchived = existing?.isArchived ?: false,
-                showOnLockScreen = showOnLockScreen
+                showOnLockScreen = showOnLockScreen,
+                isWeeklyTask = effectiveWeekly,
+                cycleNumber = existing?.cycleNumber?.coerceAtLeast(1) ?: 1,
+                subtasksJson = normalizedSubtasksJson,
+                planId = planId.coerceAtLeast(0L),
+                repeatType = repeatType.name,
+                streakCount = existing?.streakCount ?: 0,
+                lastCompletedCycleKey = existing?.lastCompletedCycleKey ?: "",
+                repeatReminderEnabled = repeatReminderEnabled && repeatType != TaskRepeatType.NONE,
+                repeatReminderDayOfWeek = repeatReminderDayOfWeek.coerceIn(1, 7),
+                repeatReminderHour = repeatReminderHour.coerceIn(0, 23),
+                repeatReminderMinute = repeatReminderMinute.coerceIn(0, 59),
+                autoPinOnDue = autoPinOnDue
             )
 
             val savedId = if (id == 0L) {
@@ -320,11 +436,89 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 id
             }
 
-            if (hasReminder && (reminderTime != null || dueDate != null)) {
-                ReminderScheduler.scheduleTaskReminder(app, task.copy(id = savedId))
-            } else {
-                ReminderScheduler.cancelTaskReminder(app, savedId)
+            ReminderScheduler.scheduleOrUpdateTaskAlarms(app, task.copy(id = savedId))
+            scheduleAutoBackup()
+            LockScreenTaskManager.refreshNotificationAsync(app)
+        }
+    }
+
+    data class WeeklyResetRequest(
+        val task: TaskItem,
+        val newDescription: String = task.description,
+        val newDueDate: Long? = task.dueDate?.plus(7L * 24L * 60L * 60L * 1000L)
+    )
+
+    fun startNextWeeklyCycle(task: TaskItem) {
+        val weekMillis = 7L * 24L * 60L * 60L * 1000L
+        startNextCycleWithEdits(
+            listOf(
+                WeeklyResetRequest(
+                    task = task,
+                    newDescription = task.description,
+                    newDueDate = task.dueDate?.let { it + weekMillis }
+                )
+            )
+        )
+    }
+
+    fun startNextCycleForWeeklyTasks(tasksToReset: List<TaskItem>) {
+        val weekMillis = 7L * 24L * 60L * 60L * 1000L
+        startNextCycleWithEdits(
+            tasksToReset.map { t ->
+                WeeklyResetRequest(
+                    task = t,
+                    newDescription = t.description,
+                    newDueDate = t.dueDate?.let { it + weekMillis }
+                )
             }
+        )
+    }
+
+    fun startNextCycleWithEdits(requests: List<WeeklyResetRequest>) {
+        if (requests.isEmpty()) return
+        viewModelScope.launch {
+            val weekMillis = 7L * 24L * 60L * 60L * 1000L
+            requests.forEach { req ->
+                val task = req.task
+                val nextDue = req.newDueDate
+                val nextReminder = if (task.hasReminder) {
+                    when {
+                        task.dueDate != null && nextDue != null && task.reminderTime != null ->
+                            task.reminderTime + (nextDue - task.dueDate)
+                        nextDue != null -> nextDue
+                        else -> task.reminderTime?.let { it + weekMillis }
+                    }
+                } else {
+                    null
+                }
+                val updated = task.copy(
+                    description = req.newDescription.trim(),
+                    isCompleted = false,
+                    completedAt = null,
+                    isWeeklyTask = true,
+                    repeatType = TaskRepeatType.WEEKLY.name,
+                    cycleNumber = task.cycleNumber.coerceAtLeast(1) + 1,
+                    dueDate = nextDue,
+                    reminderTime = nextReminder,
+                    subtasksJson = task.resetSubtasksJsonForNewCycle()
+                )
+                taskRepository.update(updated)
+                ReminderScheduler.scheduleOrUpdateTaskAlarms(app, updated)
+            }
+            scheduleAutoBackup()
+            LockScreenTaskManager.refreshNotificationAsync(app)
+        }
+    }
+
+    fun toggleTaskSubtask(task: TaskItem, subtaskId: String) {
+        viewModelScope.launch {
+            val currentList = task.getSubtasks()
+            if (currentList.isEmpty()) return@launch
+            val updatedList = currentList.map { st ->
+                if (st.id == subtaskId) st.copy(isCompleted = !st.isCompleted) else st
+            }
+            val updated = task.withSubtasks(updatedList)
+            taskRepository.update(updated)
             scheduleAutoBackup()
             LockScreenTaskManager.refreshNotificationAsync(app)
         }
@@ -332,16 +526,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleTaskCompletion(task: TaskItem) {
         viewModelScope.launch {
-            val updated = task.copy(
-                isCompleted = !task.isCompleted,
-                completedAt = if (!task.isCompleted) System.currentTimeMillis() else null
-            )
+            val updated = TaskItem.toggleCompletionWithStreak(task)
             taskRepository.update(updated)
-            if (updated.isCompleted) {
-                ReminderScheduler.cancelTaskReminder(app, task.id)
-            } else if (updated.hasReminder) {
-                ReminderScheduler.scheduleTaskReminder(app, updated)
-            }
+            ReminderScheduler.scheduleOrUpdateTaskAlarms(app, updated)
             scheduleAutoBackup()
             LockScreenTaskManager.refreshNotificationAsync(app)
         }
@@ -377,8 +564,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         isEncrypted: Boolean
     ) {
         viewModelScope.launch {
+            val deletedTags = TagPrefs.getDeletedTags(app)
             tags.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach {
-                TagPrefs.addCustomTag(app, it)
+                if (!deletedTags.contains(it)) {
+                    TagPrefs.addCustomTag(app, it)
+                }
             }
             val diary = DiaryEntry(
                 id = id,
@@ -609,6 +799,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Cross-Platform Single-File JSON Export / Import (Extensible across all registered modules)
     suspend fun exportDataJson(): String = withContext(Dispatchers.IO) {
         val tasks = taskRepository.getAllSnapshot()
+        val taskPlans = taskRepository.getAllPlansSnapshot()
         val diaries = diaryRepository.getAllSnapshot()
         val growthLogs = growthRepository.getAllSnapshot()
         val accountingRecords = accountingRepository.getAllSnapshot()
@@ -628,22 +819,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             accountingBudgets = accountingBudgets,
             moduleRecords = moduleRecords,
             modulesObject = modulesObj,
-            customTags = customTags
+            customTags = customTags,
+            taskPlans = taskPlans
         )
     }
 
     fun buildCurrentDataSummaryText(): String {
+        val p = allPlans.value.size
         val t = allTasks.value.size
         val a = allAccountingRecords.value.size
         val g = allGrowthLogs.value.size
         val d = allDiaries.value.size
-        return "任务 $t 条 · 记账 $a 笔 · 日历 $g 天 · 日记 $d 篇"
+        return if (p > 0) {
+            "计划 $p 个 · 任务 $t 条 · 记账 $a 笔 · 日历 $g 天 · 日记 $d 篇"
+        } else {
+            "任务 $t 条 · 记账 $a 笔 · 日历 $g 天 · 日记 $d 篇"
+        }
     }
 
     fun scheduleAutoBackup() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val tasks = taskRepository.getAllSnapshot()
+                val taskPlans = taskRepository.getAllPlansSnapshot()
                 val diaries = diaryRepository.getAllSnapshot()
                 val growthLogs = growthRepository.getAllSnapshot()
                 val accounting = accountingRepository.getAllSnapshot()
@@ -655,8 +853,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val hasCustomAccountingMeta = accountingAccounts.any { it.initialBalanceCents != 0L } ||
                     accountingCategories.isNotEmpty() ||
                     accountingBudgets.isNotEmpty()
-                if (tasks.isNotEmpty() || diaries.isNotEmpty() || growthLogs.isNotEmpty() ||
-                    accounting.isNotEmpty() || moduleRecords.isNotEmpty() ||
+                if (tasks.isNotEmpty() || taskPlans.isNotEmpty() || diaries.isNotEmpty() ||
+                    growthLogs.isNotEmpty() || accounting.isNotEmpty() || moduleRecords.isNotEmpty() ||
                     hasCustomAccountingMeta || customTags.isNotEmpty()
                 ) {
                     val json = FileHelper.exportToJson(
@@ -669,7 +867,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         accountingBudgets = accountingBudgets,
                         moduleRecords = moduleRecords,
                         modulesObject = moduleRegistry.exportAllModules(),
-                        customTags = customTags
+                        customTags = customTags,
+                        taskPlans = taskPlans
                     )
                     val backupFile = File(app.filesDir, "daily_flow_autobackup.json")
                     backupFile.writeText(json, Charsets.UTF_8)
@@ -727,22 +926,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     moduleRegistry.clearAllModules()
                 }
 
+                var importedPlans = 0
                 var importedTasks = 0
                 var importedDiaries = 0
                 var importedGrowth = 0
                 var importedAccounting = 0
                 var importedExtra = 0
 
-                val tasksHandler = moduleRegistry.getHandler("tasks")
                 val diariesHandler = moduleRegistry.getHandler("diaries")
                 val growthHandler = moduleRegistry.getHandler("growth_logs")
                 val accountingHandler = moduleRegistry.getHandler("accounting")
                 val genericHandler = moduleRegistry.getHandler("generic_modules")
 
-                val tasksArr = root.optJSONArray("tasks")
-                    ?: modulesObj?.optJSONObject("tasks")?.optJSONArray("items")
-                if (tasksArr != null && tasksHandler != null) {
-                    importedTasks = tasksHandler.importFromJsonArray(tasksArr, merge)
+                if (payload.tasks.isNotEmpty() || payload.taskPlans.isNotEmpty()) {
+                    val (plansCount, tasksCount) = taskRepository.importPlansAndTasks(
+                        plans = payload.taskPlans,
+                        tasks = payload.tasks,
+                        merge = merge
+                    )
+                    importedPlans = plansCount
+                    importedTasks = tasksCount
                 }
 
                 val diariesArr = root.optJSONArray("diaries")
@@ -807,11 +1010,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     TagPrefs.addAllCustomTags(app, payload.customTags)
                 }
 
-                // Reschedule reminders for active tasks
-                payload.tasks.forEach { task ->
-                    if (task.hasReminder && !task.isCompleted) {
-                        ReminderScheduler.scheduleTaskReminder(app, task)
+                // Refresh daily tasks across midnight and reschedule alarms using persisted task IDs
+                val now = System.currentTimeMillis()
+                taskRepository.getAllSnapshot().forEach { task ->
+                    val refreshed = TaskItem.applyDailyCrossDayRefresh(task, now)
+                    val target = if (refreshed != null) {
+                        taskRepository.update(refreshed)
+                        refreshed
+                    } else {
+                        task
                     }
+                    ReminderScheduler.scheduleOrUpdateTaskAlarms(app, target)
                 }
 
                 scheduleAutoBackup()
@@ -819,7 +1028,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 val summaryMsg = buildString {
                     append(if (merge) "合并导入成功！" else "覆盖恢复成功！")
-                    append("共导入任务 $importedTasks 条、记账 $importedAccounting 笔、成长日历 $importedGrowth 条、日记 $importedDiaries 篇")
+                    append("共导入")
+                    if (importedPlans > 0) append("大计划 $importedPlans 个、")
+                    append("任务 $importedTasks 条、记账 $importedAccounting 笔、成长日历 $importedGrowth 条、日记 $importedDiaries 篇")
                     if (importedExtra > 0) append("、扩展记录 $importedExtra 条")
                 }
                 _syncMessage.value = summaryMsg

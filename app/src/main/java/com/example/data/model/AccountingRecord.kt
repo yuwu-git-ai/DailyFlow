@@ -97,7 +97,10 @@ data class AccountingRecord(
     val timestamp: Long = System.currentTimeMillis(),
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
-    val isBackfill: Boolean = false                 // True: recorded in ledger history without altering asset balance
+    val isBackfill: Boolean = false,                // True: recorded in ledger history without altering asset balance
+    val isAaMode: Boolean = false,                  // True: AA split-bill where aaTotalPaidCents leaves account and aaReceivedCents enters targetAccount
+    val aaTotalPaidCents: Long = 0L,                // Gross amount paid out from `account`
+    val aaReceivedCents: Long = 0L                  // Reimbursement received into `targetAccount`
 ) {
     fun getAccountingType(): AccountingType {
         return try {
@@ -145,6 +148,20 @@ data class AccountingRecord(
             if (trimmed.isEmpty()) return null
             return try {
                 val decimal = BigDecimal(trimmed)
+                decimal.multiply(BigDecimal(100))
+                    .setScale(0, RoundingMode.HALF_UP)
+                    .longValueExact()
+            } catch (e: Exception) {
+                null
+            }
+        }
+
+        fun parseNonNegativeYuanToCents(input: String): Long? {
+            val trimmed = input.trim().replace(",", "").replace("¥", "")
+            if (trimmed.isEmpty()) return 0L
+            return try {
+                val decimal = BigDecimal(trimmed)
+                if (decimal < BigDecimal.ZERO) return null
                 decimal.multiply(BigDecimal(100))
                     .setScale(0, RoundingMode.HALF_UP)
                     .longValueExact()
@@ -249,7 +266,7 @@ object AccountingLedgerCalculator {
                     sortOrder = accountMap.size + 10
                 )
             }
-            if (r.getAccountingType() == AccountingType.TRANSFER &&
+            if ((r.getAccountingType() == AccountingType.TRANSFER || (r.getAccountingType() == AccountingType.EXPENSE && r.isAaMode)) &&
                 r.targetAccount.isNotBlank() &&
                 !accountMap.containsKey(r.targetAccount)
             ) {
@@ -271,7 +288,20 @@ object AccountingLedgerCalculator {
                 val inMonth = r.dateString.startsWith(monthPrefix)
                 when (r.getAccountingType()) {
                     AccountingType.EXPENSE -> {
-                        if (r.account == acc.name) {
+                        if (r.isAaMode) {
+                            if (!r.isBackfill) {
+                                if (r.account == acc.name) {
+                                    delta -= r.aaTotalPaidCents
+                                }
+                                val receiveAcc = r.targetAccount.ifBlank { r.account }
+                                if (receiveAcc == acc.name) {
+                                    delta += r.aaReceivedCents
+                                }
+                            }
+                            if (r.account == acc.name && inMonth) {
+                                monthExp += r.amountCents
+                            }
+                        } else if (r.account == acc.name) {
                             if (!r.isBackfill) {
                                 delta -= r.amountCents
                             }

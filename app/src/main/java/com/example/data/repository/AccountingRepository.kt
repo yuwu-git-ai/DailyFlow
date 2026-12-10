@@ -19,7 +19,7 @@ class AccountingRepository(
 
     override val moduleId: String = "accounting"
     override val displayName: String = "收支记账与资产"
-    override val schemaVersion: Int = 2
+    override val schemaVersion: Int = 3
 
     val allRecords: Flow<List<AccountingRecord>> = accountingDao.getAllRecords()
     val allAccounts: Flow<List<AccountingAccountEntity>> = accountingDao.getAllAccounts()
@@ -218,7 +218,7 @@ class AccountingRepository(
     }
 
     private fun AccountingRecord.dedupKey(): String {
-        return "${type}|${amountCents}|${category}|${account}|${targetAccount}|${dateString}|${timestamp}|${note}|${isBackfill}"
+        return "${type}|${amountCents}|${category}|${account}|${targetAccount}|${dateString}|${timestamp}|${note}|${isBackfill}|${isAaMode}|${aaTotalPaidCents}|${aaReceivedCents}"
     }
 
     companion object {
@@ -238,6 +238,9 @@ class AccountingRepository(
                 obj.put("createdAt", r.createdAt)
                 obj.put("updatedAt", r.updatedAt)
                 obj.put("isBackfill", r.isBackfill)
+                obj.put("isAaMode", r.isAaMode)
+                obj.put("aaTotalPaidCents", r.aaTotalPaidCents)
+                obj.put("aaReceivedCents", r.aaReceivedCents)
                 array.put(obj)
             }
             return array
@@ -296,7 +299,10 @@ class AccountingRepository(
                     else -> AccountingType.EXPENSE.name
                 }
                 val cents = obj.optLong("amountCents", 0L)
-                if (cents <= 0L) continue
+                val isAaMode = obj.optBoolean("isAaMode", false)
+                val aaPaid = obj.optLong("aaTotalPaidCents", 0L)
+                val aaReceived = obj.optLong("aaReceivedCents", 0L)
+                if (cents < 0L || (cents == 0L && !(isAaMode && aaPaid > 0L))) continue
                 list.add(
                     AccountingRecord(
                         id = 0,
@@ -317,7 +323,10 @@ class AccountingRepository(
                         timestamp = obj.optLong("timestamp", now),
                         createdAt = obj.optLong("createdAt", now),
                         updatedAt = obj.optLong("updatedAt", now),
-                        isBackfill = obj.optBoolean("isBackfill", false)
+                        isBackfill = obj.optBoolean("isBackfill", false),
+                        isAaMode = isAaMode,
+                        aaTotalPaidCents = aaPaid,
+                        aaReceivedCents = aaReceived
                     )
                 )
             }

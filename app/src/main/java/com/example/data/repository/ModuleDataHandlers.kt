@@ -16,7 +16,7 @@ class TaskDataModuleHandler(
 ) : DataModuleHandler {
     override val moduleId: String = "tasks"
     override val displayName: String = "任务清单"
-    override val schemaVersion: Int = 1
+    override val schemaVersion: Int = 2
 
     override suspend fun getRecordCount(): Int = taskRepository.getAllSnapshot().size
 
@@ -41,7 +41,10 @@ class TaskDataModuleHandler(
         return toInsert.size
     }
 
-    override suspend fun clearAll() = taskRepository.clearAll()
+    override suspend fun clearAll() {
+        taskRepository.clearAll()
+        taskRepository.clearAllPlans()
+    }
 }
 
 class DiaryDataModuleHandler(

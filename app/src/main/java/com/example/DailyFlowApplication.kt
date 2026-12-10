@@ -133,9 +133,10 @@ class DailyFlowApplication : Application() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val tasks = taskRepository.getAllSnapshot()
+                val plans = taskRepository.getAllPlansSnapshot()
                 val diaries = diaryRepository.getAllSnapshot()
                 val accounting = accountingRepository.getAllSnapshot()
-                if (tasks.isEmpty() && diaries.isEmpty() && accounting.isEmpty()) {
+                if (tasks.isEmpty() && plans.isEmpty() && diaries.isEmpty() && accounting.isEmpty()) {
                     val backupFile = java.io.File(filesDir, "daily_flow_autobackup.json")
                     val backupJson = if (backupFile.exists() && backupFile.length() > 0L) {
                         backupFile.readText(Charsets.UTF_8)
@@ -145,6 +146,7 @@ class DailyFlowApplication : Application() {
                     if (!backupJson.isNullOrBlank()) {
                         val payload = com.example.util.FileHelper.importFromJson(backupJson)
                         if (payload.tasks.isNotEmpty() ||
+                            payload.taskPlans.isNotEmpty() ||
                             payload.diaries.isNotEmpty() ||
                             payload.growthLogs.isNotEmpty() ||
                             payload.accountingRecords.isNotEmpty() ||
@@ -153,7 +155,11 @@ class DailyFlowApplication : Application() {
                             payload.accountingBudgets.isNotEmpty() ||
                             payload.moduleRecords.isNotEmpty()
                         ) {
-                            taskRepository.insertAll(payload.tasks)
+                            taskRepository.importPlansAndTasks(
+                                plans = payload.taskPlans,
+                                tasks = payload.tasks,
+                                merge = false
+                            )
                             diaryRepository.insertAll(payload.diaries)
                             growthRepository.insertAll(payload.growthLogs)
                             accountingRepository.insertAll(payload.accountingRecords)
@@ -174,6 +180,19 @@ class DailyFlowApplication : Application() {
                     }
                 }
                 accountingRepository.ensureDefaultAccountsSeeded()
+
+                // Refresh DAILY recurring tasks across midnight and reschedule active/recurring alarms
+                val now = System.currentTimeMillis()
+                taskRepository.getAllSnapshot().forEach { task ->
+                    val refreshed = com.example.data.model.TaskItem.applyDailyCrossDayRefresh(task, now)
+                    val target = if (refreshed != null) {
+                        taskRepository.update(refreshed)
+                        refreshed
+                    } else {
+                        task
+                    }
+                    com.example.util.ReminderScheduler.scheduleOrUpdateTaskAlarms(this@DailyFlowApplication, target)
+                }
             } catch (e: Throwable) {
                 e.printStackTrace()
             } finally {

@@ -679,7 +679,7 @@ fun AccountingScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "支持 10+20(午餐)+30.5 专属键盘、补账模式、内部转账及多账户汇总",
+                                text = "支持 10+20(午餐)+30.5 专属键盘、AA 拼单模式、补账模式与跨账户流水汇总",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -815,10 +815,14 @@ fun AccountingScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = if (recordToDelete.isBackfill) {
-                            "该记录为补账（未扣减账户余额），删除后将同步移出月度统计且无法恢复。"
-                        } else {
-                            "账户：${recordToDelete.account}，删除后将同步恢复账户余额影响且无法找回。"
+                        text = when {
+                            recordToDelete.isBackfill ->
+                                "该记录为补账（未扣减账户余额），删除后将同步移出月度统计且无法恢复。"
+                            recordToDelete.isAaMode ->
+                                "AA 拼单记录（${recordToDelete.account} 实付 ¥${AccountingRecord.formatCentsToYuan(recordToDelete.aaTotalPaidCents)}，" +
+                                    "${recordToDelete.targetAccount.ifBlank { recordToDelete.account }} 收回 ¥${AccountingRecord.formatCentsToYuan(recordToDelete.aaReceivedCents)}），删除后将同步恢复两个账户余额。"
+                            else ->
+                                "账户：${recordToDelete.account}，删除后将同步恢复账户余额影响且无法找回。"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -859,10 +863,12 @@ private fun AccountingRecordCard(
         AccountingType.EXPENSE -> Color(0xFFEF4444)
         AccountingType.TRANSFER -> IndigoPrimary
     }
-    val accountBadgeText = if (type == AccountingType.TRANSFER && record.targetAccount.isNotBlank()) {
-        "${record.account} → ${record.targetAccount}"
-    } else {
-        record.account
+    val accountBadgeText = when {
+        type == AccountingType.TRANSFER && record.targetAccount.isNotBlank() ->
+            "${record.account} → ${record.targetAccount}"
+        record.isAaMode ->
+            "${record.account}付 · ${record.targetAccount.ifBlank { record.account }}收AA"
+        else -> record.account
     }
 
     Card(
@@ -892,9 +898,10 @@ private fun AccountingRecordCard(
             }
 
             Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = if (type == AccountingType.TRANSFER) "内部转账" else record.category,
@@ -911,6 +918,21 @@ private fun AccountingRecordCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
+                    }
+                    if (record.isAaMode) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = IndigoPrimary.copy(alpha = 0.14f),
+                            modifier = Modifier.testTag("accounting_aa_badge_${record.id}")
+                        ) {
+                            Text(
+                                text = "AA · 实付¥${AccountingRecord.formatCentsToYuan(record.aaTotalPaidCents)} 回¥${AccountingRecord.formatCentsToYuan(record.aaReceivedCents)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = IndigoPrimary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                     if (record.isBackfill) {
                         Surface(

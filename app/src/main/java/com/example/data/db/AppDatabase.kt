@@ -14,10 +14,12 @@ import com.example.data.model.DiaryEntry
 import com.example.data.model.GrowthLog
 import com.example.data.model.ModuleRecordEntity
 import com.example.data.model.TaskItem
+import com.example.data.model.TaskPlanEntity
 
 @Database(
     entities = [
         TaskItem::class,
+        TaskPlanEntity::class,
         DiaryEntry::class,
         GrowthLog::class,
         AccountingRecord::class,
@@ -26,7 +28,7 @@ import com.example.data.model.TaskItem
         AccountingCategoryEntity::class,
         AccountingBudgetEntity::class
     ],
-    version = 7,
+    version = 10,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -304,42 +306,179 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        val MIGRATION_1_7 = object : Migration(1, 7) {
+        private val MIGRATION_TO_V8: (SupportSQLiteDatabase) -> Unit = { db ->
+            val taskCols = mutableSetOf<String>()
+            db.query("PRAGMA table_info(`tasks`)").use { cursor ->
+                val nameIdx = cursor.getColumnIndex("name")
+                while (cursor.moveToNext()) {
+                    if (nameIdx >= 0) taskCols.add(cursor.getString(nameIdx))
+                }
+            }
+            if (!taskCols.contains("isWeeklyTask")) {
+                db.execSQL("ALTER TABLE `tasks` ADD COLUMN `isWeeklyTask` INTEGER NOT NULL DEFAULT 0")
+            }
+            if (!taskCols.contains("cycleNumber")) {
+                db.execSQL("ALTER TABLE `tasks` ADD COLUMN `cycleNumber` INTEGER NOT NULL DEFAULT 1")
+            }
+
+            val accCols = mutableSetOf<String>()
+            db.query("PRAGMA table_info(`accounting_records`)").use { cursor ->
+                val nameIdx = cursor.getColumnIndex("name")
+                while (cursor.moveToNext()) {
+                    if (nameIdx >= 0) accCols.add(cursor.getString(nameIdx))
+                }
+            }
+            if (!accCols.contains("isAaMode")) {
+                db.execSQL("ALTER TABLE `accounting_records` ADD COLUMN `isAaMode` INTEGER NOT NULL DEFAULT 0")
+            }
+            if (!accCols.contains("aaTotalPaidCents")) {
+                db.execSQL("ALTER TABLE `accounting_records` ADD COLUMN `aaTotalPaidCents` INTEGER NOT NULL DEFAULT 0")
+            }
+            if (!accCols.contains("aaReceivedCents")) {
+                db.execSQL("ALTER TABLE `accounting_records` ADD COLUMN `aaReceivedCents` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        private val MIGRATION_TO_V9: (SupportSQLiteDatabase) -> Unit = { db ->
+            val taskCols = mutableSetOf<String>()
+            db.query("PRAGMA table_info(`tasks`)").use { cursor ->
+                val nameIdx = cursor.getColumnIndex("name")
+                while (cursor.moveToNext()) {
+                    if (nameIdx >= 0) taskCols.add(cursor.getString(nameIdx))
+                }
+            }
+            if (!taskCols.contains("subtasksJson")) {
+                db.execSQL("ALTER TABLE `tasks` ADD COLUMN `subtasksJson` TEXT NOT NULL DEFAULT '[]'")
+            }
+        }
+
+        private val MIGRATION_TO_V10: (SupportSQLiteDatabase) -> Unit = { db ->
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `task_plans` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `title` TEXT NOT NULL,
+                    `description` TEXT NOT NULL,
+                    `emoji` TEXT NOT NULL,
+                    `categoryTag` TEXT NOT NULL,
+                    `isArchived` INTEGER NOT NULL,
+                    `createdAt` INTEGER NOT NULL,
+                    `updatedAt` INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+
+            val taskCols = mutableSetOf<String>()
+            db.query("PRAGMA table_info(`tasks`)").use { cursor ->
+                val nameIdx = cursor.getColumnIndex("name")
+                while (cursor.moveToNext()) {
+                    if (nameIdx >= 0) taskCols.add(cursor.getString(nameIdx))
+                }
+            }
+            if (!taskCols.contains("planId")) {
+                db.execSQL("ALTER TABLE `tasks` ADD COLUMN `planId` INTEGER NOT NULL DEFAULT 0")
+            }
+            if (!taskCols.contains("repeatType")) {
+                db.execSQL("ALTER TABLE `tasks` ADD COLUMN `repeatType` TEXT NOT NULL DEFAULT 'NONE'")
+            }
+            if (!taskCols.contains("streakCount")) {
+                db.execSQL("ALTER TABLE `tasks` ADD COLUMN `streakCount` INTEGER NOT NULL DEFAULT 0")
+            }
+            if (!taskCols.contains("lastCompletedCycleKey")) {
+                db.execSQL("ALTER TABLE `tasks` ADD COLUMN `lastCompletedCycleKey` TEXT NOT NULL DEFAULT ''")
+            }
+            if (!taskCols.contains("repeatReminderEnabled")) {
+                db.execSQL("ALTER TABLE `tasks` ADD COLUMN `repeatReminderEnabled` INTEGER NOT NULL DEFAULT 0")
+            }
+            if (!taskCols.contains("repeatReminderDayOfWeek")) {
+                db.execSQL("ALTER TABLE `tasks` ADD COLUMN `repeatReminderDayOfWeek` INTEGER NOT NULL DEFAULT 5")
+            }
+            if (!taskCols.contains("repeatReminderHour")) {
+                db.execSQL("ALTER TABLE `tasks` ADD COLUMN `repeatReminderHour` INTEGER NOT NULL DEFAULT 20")
+            }
+            if (!taskCols.contains("repeatReminderMinute")) {
+                db.execSQL("ALTER TABLE `tasks` ADD COLUMN `repeatReminderMinute` INTEGER NOT NULL DEFAULT 0")
+            }
+            if (!taskCols.contains("autoPinOnDue")) {
+                db.execSQL("ALTER TABLE `tasks` ADD COLUMN `autoPinOnDue` INTEGER NOT NULL DEFAULT 0")
+            }
+
+            // Preserve existing weekly recurring tasks in repeatType
+            db.execSQL("UPDATE `tasks` SET `repeatType` = 'WEEKLY' WHERE `isWeeklyTask` = 1 AND `repeatType` = 'NONE'")
+        }
+
+        val MIGRATION_1_10 = object : Migration(1, 10) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 MIGRATION_TO_V5(db)
                 MIGRATION_TO_V6(db)
                 MIGRATION_TO_V7(db)
+                MIGRATION_TO_V8(db)
+                MIGRATION_TO_V9(db)
+                MIGRATION_TO_V10(db)
             }
         }
-        val MIGRATION_2_7 = object : Migration(2, 7) {
+        val MIGRATION_2_10 = object : Migration(2, 10) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 MIGRATION_TO_V5(db)
                 MIGRATION_TO_V6(db)
                 MIGRATION_TO_V7(db)
+                MIGRATION_TO_V8(db)
+                MIGRATION_TO_V9(db)
+                MIGRATION_TO_V10(db)
             }
         }
-        val MIGRATION_3_7 = object : Migration(3, 7) {
+        val MIGRATION_3_10 = object : Migration(3, 10) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 MIGRATION_TO_V5(db)
                 MIGRATION_TO_V6(db)
                 MIGRATION_TO_V7(db)
+                MIGRATION_TO_V8(db)
+                MIGRATION_TO_V9(db)
+                MIGRATION_TO_V10(db)
             }
         }
-        val MIGRATION_4_7 = object : Migration(4, 7) {
+        val MIGRATION_4_10 = object : Migration(4, 10) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 MIGRATION_TO_V5(db)
                 MIGRATION_TO_V6(db)
                 MIGRATION_TO_V7(db)
+                MIGRATION_TO_V8(db)
+                MIGRATION_TO_V9(db)
+                MIGRATION_TO_V10(db)
             }
         }
-        val MIGRATION_5_7 = object : Migration(5, 7) {
+        val MIGRATION_5_10 = object : Migration(5, 10) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 MIGRATION_TO_V6(db)
                 MIGRATION_TO_V7(db)
+                MIGRATION_TO_V8(db)
+                MIGRATION_TO_V9(db)
+                MIGRATION_TO_V10(db)
             }
         }
-        val MIGRATION_6_7 = object : Migration(6, 7) {
-            override fun migrate(db: SupportSQLiteDatabase) = MIGRATION_TO_V7(db)
+        val MIGRATION_6_10 = object : Migration(6, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                MIGRATION_TO_V7(db)
+                MIGRATION_TO_V8(db)
+                MIGRATION_TO_V9(db)
+                MIGRATION_TO_V10(db)
+            }
+        }
+        val MIGRATION_7_10 = object : Migration(7, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                MIGRATION_TO_V8(db)
+                MIGRATION_TO_V9(db)
+                MIGRATION_TO_V10(db)
+            }
+        }
+        val MIGRATION_8_10 = object : Migration(8, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                MIGRATION_TO_V9(db)
+                MIGRATION_TO_V10(db)
+            }
+        }
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) = MIGRATION_TO_V10(db)
         }
 
         fun getInstance(context: Context): AppDatabase {
@@ -350,12 +489,15 @@ abstract class AppDatabase : RoomDatabase() {
                     "daily_flow.db"
                 )
                     .addMigrations(
-                        MIGRATION_1_7,
-                        MIGRATION_2_7,
-                        MIGRATION_3_7,
-                        MIGRATION_4_7,
-                        MIGRATION_5_7,
-                        MIGRATION_6_7
+                        MIGRATION_1_10,
+                        MIGRATION_2_10,
+                        MIGRATION_3_10,
+                        MIGRATION_4_10,
+                        MIGRATION_5_10,
+                        MIGRATION_6_10,
+                        MIGRATION_7_10,
+                        MIGRATION_8_10,
+                        MIGRATION_9_10
                     )
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build()

@@ -7,6 +7,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
 import com.example.data.model.TaskItem
+import com.example.data.model.TaskPlanEntity
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -40,4 +41,32 @@ interface TaskDao {
 
     @Query("DELETE FROM tasks")
     suspend fun clearAll()
+
+    // Course & Long-Term Plans
+    @Query("SELECT * FROM task_plans WHERE isArchived = 0 ORDER BY createdAt DESC, id DESC")
+    fun getAllPlans(): Flow<List<TaskPlanEntity>>
+
+    @Query("SELECT * FROM task_plans WHERE id = :id LIMIT 1")
+    suspend fun getPlanById(id: Long): TaskPlanEntity?
+
+    @Query("SELECT * FROM task_plans")
+    suspend fun getAllPlansSnapshot(): List<TaskPlanEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPlan(plan: TaskPlanEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllPlans(plans: List<TaskPlanEntity>)
+
+    @Update
+    suspend fun updatePlan(plan: TaskPlanEntity)
+
+    @Delete
+    suspend fun deletePlan(plan: TaskPlanEntity)
+
+    @Query("UPDATE tasks SET planId = 0 WHERE planId = :planId")
+    suspend fun unbindTasksFromPlan(planId: Long)
+
+    @Query("DELETE FROM task_plans")
+    suspend fun clearAllPlans()
 }

@@ -70,7 +70,7 @@ class LockScreenTaskService : Service() {
             try {
                 val app = application as? DailyFlowApplication ?: return@launch
                 val pending = app.taskRepository.getAllSnapshot()
-                    .filter { !it.isCompleted && it.showOnLockScreen }
+                    .filter { it.shouldDisplayOnLockScreen() }
                 val updated = LockScreenTaskManager.buildNotification(this@LockScreenTaskService, pending)
                 if (LockScreenTaskManager.hasNotificationPermission(this@LockScreenTaskService)) {
                     val manager = getSystemService(NotificationManager::class.java)
@@ -101,7 +101,7 @@ class LockScreenTaskService : Service() {
             try {
                 val app = application as? DailyFlowApplication ?: return@launch
                 val pending = app.taskRepository.getAllSnapshot()
-                    .filter { !it.isCompleted && it.showOnLockScreen }
+                    .filter { it.shouldDisplayOnLockScreen() }
                 LockScreenTaskManager.triggerScreenOnBoard(this@LockScreenTaskService, pending)
             } catch (_: Throwable) {
             }

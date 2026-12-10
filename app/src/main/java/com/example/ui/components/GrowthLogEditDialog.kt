@@ -43,9 +43,7 @@ fun GrowthLogEditDialog(
         outputRecord: String,
         exerciseRecord: String,
         winsAndNotes: String
-    ) -> Unit,
-    onTriggerVoiceInput: (targetField: String) -> Unit,
-    voiceInputResult: Pair<String, String>? = null
+    ) -> Unit
 ) {
     val context = LocalContext.current
     var dateString by remember { mutableStateOf(growthLog?.dateString ?: initialDate) }
@@ -56,18 +54,6 @@ fun GrowthLogEditDialog(
     var outputRecord by remember { mutableStateOf(growthLog?.outputRecord ?: "") }
     var exerciseRecord by remember { mutableStateOf(growthLog?.exerciseRecord ?: "") }
     var winsAndNotes by remember { mutableStateOf(growthLog?.winsAndNotes ?: "") }
-
-    // Handle voice input updates
-    LaunchedEffect(voiceInputResult) {
-        voiceInputResult?.let { (field, text) ->
-            when (field) {
-                "growth_study" -> studyRecord = if (studyRecord.isBlank()) text else "$studyRecord $text"
-                "growth_output" -> outputRecord = if (outputRecord.isBlank()) text else "$outputRecord $text"
-                "growth_exercise" -> exerciseRecord = if (exerciseRecord.isBlank()) text else "$exerciseRecord $text"
-                "growth_wins" -> winsAndNotes = if (winsAndNotes.isBlank()) text else "$winsAndNotes $text"
-            }
-        }
-    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -251,11 +237,6 @@ fun GrowthLogEditDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("growth_study_input"),
-                        trailingIcon = {
-                            IconButton(onClick = { onTriggerVoiceInput("growth_study") }) {
-                                Icon(Icons.Default.Mic, contentDescription = "语音输入", tint = IndigoPrimary)
-                            }
-                        },
                         shape = RoundedCornerShape(12.dp),
                         minLines = 2,
                         maxLines = 4
@@ -270,11 +251,6 @@ fun GrowthLogEditDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("growth_output_input"),
-                        trailingIcon = {
-                            IconButton(onClick = { onTriggerVoiceInput("growth_output") }) {
-                                Icon(Icons.Default.Mic, contentDescription = "语音输入", tint = IndigoPrimary)
-                            }
-                        },
                         shape = RoundedCornerShape(12.dp),
                         minLines = 2,
                         maxLines = 4
@@ -289,11 +265,6 @@ fun GrowthLogEditDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("growth_exercise_input"),
-                        trailingIcon = {
-                            IconButton(onClick = { onTriggerVoiceInput("growth_exercise") }) {
-                                Icon(Icons.Default.Mic, contentDescription = "语音输入", tint = TealSecondary)
-                            }
-                        },
                         shape = RoundedCornerShape(12.dp),
                         minLines = 2,
                         maxLines = 4
@@ -308,11 +279,6 @@ fun GrowthLogEditDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("growth_wins_input"),
-                        trailingIcon = {
-                            IconButton(onClick = { onTriggerVoiceInput("growth_wins") }) {
-                                Icon(Icons.Default.Mic, contentDescription = "语音输入", tint = AmberTertiary)
-                            }
-                        },
                         shape = RoundedCornerShape(12.dp),
                         minLines = 2,
                         maxLines = 4

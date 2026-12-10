@@ -1,12 +1,10 @@
 package com.example
 
 import android.Manifest
-import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -111,6 +109,8 @@ fun MainAppContent(
 
     // Dialog & overlay states
     var editingTask by remember { mutableStateOf<TaskItem?>(null) }
+    var pendingNewTaskPlanId by remember { mutableStateOf(0L) }
+    var pendingNewTaskTag by remember { mutableStateOf<String?>(null) }
     var showTaskDialog by remember { mutableStateOf(false) }
 
     var editingAccounting by remember { mutableStateOf<AccountingRecord?>(null) }
@@ -128,23 +128,6 @@ fun MainAppContent(
     var pendingImportJson by remember { mutableStateOf<String?>(null) }
     var pendingImportPreview by remember { mutableStateOf<SyncDataPayload?>(null) }
     var pendingImportSourceName by remember { mutableStateOf("") }
-
-    // Voice recognition state
-    var currentVoiceTargetField by remember { mutableStateOf<String?>(null) }
-    var voiceInputResult by remember { mutableStateOf<Pair<String, String>?>(null) }
-
-    // Speech-to-Text launcher
-    val speechLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-            val spokenMatches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-            val recognizedText = spokenMatches?.firstOrNull() ?: ""
-            if (recognizedText.isNotBlank() && currentVoiceTargetField != null) {
-                voiceInputResult = Pair(currentVoiceTargetField!!, recognizedText)
-            }
-        }
-    }
 
     // Notification Permission Launcher (Android 13+)
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -255,19 +238,6 @@ fun MainAppContent(
     }
 
     // Helper functions
-    fun triggerVoiceInput(targetField: String) {
-        currentVoiceTargetField = targetField
-        try {
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_PROMPT, "请说话，为您实时识别转文字...")
-            }
-            speechLauncher.launch(intent)
-        } catch (e: Exception) {
-            Toast.makeText(context, "当前环境未找到语音识别引擎，请直接打字输入", Toast.LENGTH_SHORT).show()
-        }
-    }
-
     fun handleExportSingleFile() {
         coroutineScope.launch {
             val jsonString = viewModel.exportDataJson()
@@ -440,12 +410,16 @@ fun MainAppContent(
                     AppTab.TASKS -> {
                         TasksScreen(
                             viewModel = viewModel,
-                            onAddNewTask = {
+                            onAddNewTask = { planId, defaultTag ->
                                 editingTask = null
+                                pendingNewTaskPlanId = planId
+                                pendingNewTaskTag = defaultTag
                                 showTaskDialog = true
                             },
                             onEditTask = { task ->
                                 editingTask = task
+                                pendingNewTaskPlanId = task.planId
+                                pendingNewTaskTag = task.categoryTag
                                 showTaskDialog = true
                             },
                             onPreviewLockScreenOverlay = {
@@ -637,6 +611,9 @@ fun MainAppContent(
                                 modifier = Modifier.padding(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
+                                if (preview.taskPlans.isNotEmpty()) {
+                                    Text("• 课程 / 大计划：${preview.taskPlans.size} 个", style = MaterialTheme.typography.bodySmall)
+                                }
                                 Text("• 任务清单：${preview.tasks.size} 条", style = MaterialTheme.typography.bodySmall)
                                 Text("• 记账明细：${preview.accountingRecords.size} 笔", style = MaterialTheme.typography.bodySmall)
                                 if (preview.accountingAccounts.isNotEmpty() || preview.accountingBudgets.isNotEmpty()) {
@@ -711,13 +688,11 @@ fun MainAppContent(
                 onDismiss = {
                     showAccountingDialog = false
                     editingAccounting = null
-                    voiceInputResult = null
                 },
                 onSaveRecords = { recordsToSave ->
                     viewModel.saveAccountingRecordBatch(recordsToSave)
                     showAccountingDialog = false
                     editingAccounting = null
-                    voiceInputResult = null
                 },
                 onAddCustomCategory = { name, emoji, type ->
                     viewModel.addCustomAccountingCategory(name, emoji, type)
@@ -731,26 +706,25 @@ fun MainAppContent(
                         desiredBalanceCents = initialBalanceCents,
                         transactionDeltaCents = 0L
                     )
-                },
-                onTriggerVoiceInput = { field ->
-                    triggerVoiceInput(field)
-                },
-                voiceInputResult = voiceInputResult
+                }
             )
         }
 
         // Task Edit Dialog
         if (showTaskDialog) {
             val availableTags by viewModel.availableTags.collectAsState()
+            val allPlans by viewModel.allPlans.collectAsState()
             TaskEditDialog(
                 task = editingTask,
                 availableTags = availableTags,
+                plans = allPlans,
+                initialPlanId = editingTask?.planId ?: pendingNewTaskPlanId,
+                initialCategoryTag = editingTask?.categoryTag ?: pendingNewTaskTag,
                 onDismiss = {
                     showTaskDialog = false
                     editingTask = null
-                    voiceInputResult = null
                 },
-                onSave = { title, desc, dueDate, hasReminder, reminderTime, priority, tag, showOnLockScreen ->
+                onSave = { title, desc, dueDate, hasReminder, reminderTime, priority, tag, showOnLockScreen, isWeeklyTask, subtasksJson, planId, repeatType, repeatReminderEnabled, repeatReminderDayOfWeek, repeatReminderHour, repeatReminderMinute, autoPinOnDue ->
                     viewModel.saveTask(
                         id = editingTask?.id ?: 0,
                         title = title,
@@ -760,19 +734,26 @@ fun MainAppContent(
                         reminderTime = reminderTime,
                         priority = priority,
                         categoryTag = tag,
-                        showOnLockScreen = showOnLockScreen
+                        showOnLockScreen = showOnLockScreen,
+                        isWeeklyTask = isWeeklyTask,
+                        subtasksJson = subtasksJson,
+                        planId = planId,
+                        repeatType = repeatType,
+                        repeatReminderEnabled = repeatReminderEnabled,
+                        repeatReminderDayOfWeek = repeatReminderDayOfWeek,
+                        repeatReminderHour = repeatReminderHour,
+                        repeatReminderMinute = repeatReminderMinute,
+                        autoPinOnDue = autoPinOnDue
                     )
                     showTaskDialog = false
                     editingTask = null
-                    voiceInputResult = null
                 },
                 onAddCustomTag = { tag ->
                     viewModel.addCustomTag(tag)
                 },
-                onTriggerVoiceInput = { field ->
-                    triggerVoiceInput(field)
-                },
-                voiceInputResult = voiceInputResult
+                onDeleteCustomTag = { tag ->
+                    viewModel.deleteCustomTag(tag)
+                }
             )
         }
 
@@ -785,7 +766,6 @@ fun MainAppContent(
                 onDismiss = {
                     showDiaryDialog = false
                     editingDiary = null
-                    voiceInputResult = null
                 },
                 onSave = { dateStr, title, content, mood, weather, tags, isEncrypted ->
                     viewModel.saveDiary(
@@ -800,15 +780,13 @@ fun MainAppContent(
                     )
                     showDiaryDialog = false
                     editingDiary = null
-                    voiceInputResult = null
                 },
                 onAddCustomTag = { tag ->
                     viewModel.addCustomTag(tag)
                 },
-                onTriggerVoiceInput = { field ->
-                    triggerVoiceInput(field)
-                },
-                voiceInputResult = voiceInputResult
+                onDeleteCustomTag = { tag ->
+                    viewModel.deleteCustomTag(tag)
+                }
             )
         }
 
@@ -820,7 +798,6 @@ fun MainAppContent(
                 onDismiss = {
                     showGrowthDialog = false
                     editingGrowthLog = null
-                    voiceInputResult = null
                 },
                 onSave = { dateStr, statusType, score, study, output, exercise, wins ->
                     viewModel.saveGrowthLog(
@@ -835,12 +812,7 @@ fun MainAppContent(
                     )
                     showGrowthDialog = false
                     editingGrowthLog = null
-                    voiceInputResult = null
-                },
-                onTriggerVoiceInput = { field ->
-                    triggerVoiceInput(field)
-                },
-                voiceInputResult = voiceInputResult
+                }
             )
         }
     }

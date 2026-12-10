@@ -73,7 +73,10 @@ class ReminderAlertActivity : ComponentActivity() {
                                 CoroutineScope(Dispatchers.IO).launch {
                                     val t = it.taskRepository.getTaskById(taskId)
                                     if (t != null) {
-                                        it.taskRepository.update(t.copy(isCompleted = true, completedAt = System.currentTimeMillis()))
+                                        val completed = com.example.data.model.TaskItem.toggleCompletionWithStreak(t)
+                                        it.taskRepository.update(completed)
+                                        com.example.util.ReminderScheduler.scheduleOrUpdateTaskAlarms(it, completed)
+                                        com.example.lockscreen.LockScreenTaskManager.refreshNotificationAsync(it)
                                     }
                                 }
                             }

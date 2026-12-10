@@ -135,7 +135,7 @@ fun LockScreenTaskBoard(
     // Privacy-safe: ONLY read tasks selected for lock screen, never diaries or accounting records
     val allTasks by app.taskRepository.allTasks.collectAsState(initial = emptyList())
     val pendingTasks = remember(allTasks) {
-        allTasks.filter { !it.isCompleted && it.showOnLockScreen }
+        allTasks.filter { it.shouldDisplayOnLockScreen() }
     }
 
     var showAddPanel by remember { mutableStateOf(initialOpenAdd) }
@@ -154,6 +154,7 @@ fun LockScreenTaskBoard(
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val tasks = app.taskRepository.getAllSnapshot()
+                val taskPlans = app.taskRepository.getAllPlansSnapshot()
                 val diaries = app.diaryRepository.getAllSnapshot()
                 val growth = app.growthRepository.getAllSnapshot()
                 val accounting = app.accountingRepository.getAllSnapshot()
@@ -171,13 +172,14 @@ fun LockScreenTaskBoard(
                     accountingBudgets = accountingBudgets,
                     moduleRecords = moduleRecords,
                     modulesObject = app.moduleRegistry.exportAllModules(),
-                    customTags = com.example.util.TagPrefs.getCustomTags(app)
+                    customTags = com.example.util.TagPrefs.getCustomTags(app),
+                    taskPlans = taskPlans
                 )
                 File(app.filesDir, "daily_flow_autobackup.json").writeText(json, Charsets.UTF_8)
                 FileHelper.syncAutoBackupToDownloads(app, json)
                 LockScreenTaskManager.postNotification(
                     app,
-                    tasks.filter { !it.isCompleted && it.showOnLockScreen }
+                    tasks.filter { it.shouldDisplayOnLockScreen() }
                 )
             } catch (_: Throwable) {
             }
@@ -554,12 +556,9 @@ fun LockScreenTaskBoard(
                         pendingCompleteTask = null
                         scope.launch {
                             withContext(Dispatchers.IO) {
-                                app.taskRepository.update(
-                                    taskToComplete.copy(
-                                        isCompleted = true,
-                                        completedAt = System.currentTimeMillis()
-                                    )
-                                )
+                                val completedTask = TaskItem.toggleCompletionWithStreak(taskToComplete)
+                                app.taskRepository.update(completedTask)
+                                com.example.util.ReminderScheduler.scheduleOrUpdateTaskAlarms(app, completedTask)
                             }
                             triggerBackupAndNotifRefresh()
                             Toast.makeText(context, "已完成：${taskToComplete.title}", Toast.LENGTH_SHORT).show()

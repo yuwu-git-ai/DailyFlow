@@ -12,7 +12,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -33,6 +32,7 @@ import com.example.ui.theme.TealSecondary
 import com.example.util.DiaryDraft
 import com.example.util.DraftStorage
 import com.example.util.FileHelper
+import com.example.util.TagPrefs
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -50,8 +50,7 @@ fun DiaryEditDialog(
         isEncrypted: Boolean
     ) -> Unit,
     onAddCustomTag: (String) -> Unit,
-    onTriggerVoiceInput: (targetField: String) -> Unit,
-    voiceInputResult: Pair<String, String>? = null
+    onDeleteCustomTag: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val targetDiaryId = diary?.id ?: 0L
@@ -124,6 +123,8 @@ fun DiaryEditDialog(
     var showCustomTagField by remember { mutableStateOf(false) }
     var customTagInput by remember { mutableStateOf("") }
     var localExtraTags by remember { mutableStateOf<List<String>>(emptyList()) }
+    var deletedTagsLocally by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingDeleteTag by remember { mutableStateOf<String?>(null) }
     var showDraftRestoredBanner by remember { mutableStateOf(initialShouldRestoreDraft) }
     var draftHandledExplicitly by remember { mutableStateOf(false) }
 
@@ -179,25 +180,14 @@ fun DiaryEditDialog(
         }
     }
 
-    // Handle voice input updates
-    LaunchedEffect(voiceInputResult) {
-        voiceInputResult?.let { (field, text) ->
-            if (field == "diary_content") {
-                content = if (content.isBlank()) text else "$content\n$text"
-            } else if (field == "diary_title") {
-                title = if (title.isBlank()) text else "$title $text"
-            }
-        }
-    }
-
-    val quickTags = listOf("日常", "思考", "工作", "生活", "感悟", "旅行", "读书")
+    val quickTags = TagPrefs.BUILTIN_DIARY_TAGS
     val selectedTagList = remember(tagsInput) {
         tagsInput.split(",").map { it.trim() }.filter { it.isNotEmpty() }
     }
-    val combinedTags = remember(availableTags, localExtraTags, selectedTagList) {
+    val combinedTags = remember(availableTags, localExtraTags, selectedTagList, deletedTagsLocally) {
         (quickTags + availableTags + localExtraTags + selectedTagList)
             .map { it.trim() }
-            .filter { it.isNotEmpty() }
+            .filter { it.isNotEmpty() && !deletedTagsLocally.contains(it) }
             .distinct()
     }
 
@@ -298,7 +288,6 @@ fun DiaryEditDialog(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Date picker button
                         OutlinedButton(
                             onClick = {
                                 val parts = dateString.split("-")
@@ -381,19 +370,14 @@ fun DiaryEditDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("diary_title_input"),
-                        trailingIcon = {
-                            IconButton(onClick = { onTriggerVoiceInput("diary_title") }) {
-                                Icon(Icons.Default.Mic, contentDescription = "语音输入", tint = IndigoPrimary)
-                            }
-                        },
                         shape = RoundedCornerShape(12.dp),
                         singleLine = true
                     )
 
-                    // Tags selector with custom tag support
+                    // Tags selector with custom tag add & delete support
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "心情与标签",
+                            text = "心情与标签（自定义标签右侧 × 可删除）",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -404,6 +388,7 @@ fun DiaryEditDialog(
                         ) {
                             combinedTags.forEach { tag ->
                                 val active = selectedTagList.any { it == tag }
+                                val isCustomTag = !TagPrefs.isBuiltInTag(tag)
                                 FilterChip(
                                     selected = active,
                                     onClick = {
@@ -415,7 +400,23 @@ fun DiaryEditDialog(
                                         }
                                         tagsInput = currentList.joinToString(", ")
                                     },
-                                    label = { Text(tag) }
+                                    label = { Text(tag) },
+                                    trailingIcon = if (isCustomTag) {
+                                        {
+                                            IconButton(
+                                                onClick = { pendingDeleteTag = tag },
+                                                modifier = Modifier
+                                                    .size(20.dp)
+                                                    .testTag("diary_delete_tag_$tag")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Close,
+                                                    contentDescription = "删除自定义标签 $tag",
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        }
+                                    } else null
                                 )
                             }
                             AssistChip(
@@ -446,6 +447,7 @@ fun DiaryEditDialog(
                                         val clean = customTagInput.trim()
                                         if (clean.isNotEmpty()) {
                                             onAddCustomTag(clean)
+                                            deletedTagsLocally = deletedTagsLocally - clean
                                             localExtraTags = (localExtraTags + clean).distinct()
                                             val currentList = selectedTagList.toMutableList()
                                             if (!currentList.contains(clean)) {
@@ -466,20 +468,15 @@ fun DiaryEditDialog(
                         }
                     }
 
-                    // Diary Content Textarea with Voice Input
+                    // Diary Content Textarea
                     OutlinedTextField(
                         value = content,
                         onValueChange = { content = it },
                         label = { Text("日记正文 *") },
-                        placeholder = { Text("记录今天的所思所想、发生的故事、值得感恩的事物...\n(点击右上角麦克风可实时语音转文字)") },
+                        placeholder = { Text("记录今天的所思所想、发生的故事、值得感恩的事物...") },
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("diary_content_input"),
-                        trailingIcon = {
-                            IconButton(onClick = { onTriggerVoiceInput("diary_content") }) {
-                                Icon(Icons.Default.Mic, contentDescription = "语音输入正文", tint = IndigoPrimary)
-                            }
-                        },
                         shape = RoundedCornerShape(12.dp),
                         minLines = 6,
                         maxLines = 14
@@ -587,5 +584,35 @@ fun DiaryEditDialog(
                 }
             }
         }
+    }
+
+    pendingDeleteTag?.let { tagToDelete ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteTag = null },
+            title = { Text("删除自定义标签？", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("确定删除自定义标签「$tagToDelete」吗？删除后它将从标签选择池移除。")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteCustomTag(tagToDelete)
+                        localExtraTags = localExtraTags.filterNot { it == tagToDelete }
+                        deletedTagsLocally = deletedTagsLocally + tagToDelete
+                        tagsInput = selectedTagList.filterNot { it == tagToDelete }.joinToString(", ")
+                        pendingDeleteTag = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("diary_confirm_delete_tag_btn")
+                ) {
+                    Text("确认删除")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteTag = null }) {
+                    Text("取消")
+                }
+            }
+        )
     }
 }

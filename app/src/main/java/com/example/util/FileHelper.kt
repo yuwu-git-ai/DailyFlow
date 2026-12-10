@@ -16,6 +16,8 @@ import com.example.data.model.GrowthLog
 import com.example.data.model.ModuleRecordEntity
 import com.example.data.model.SyncDataPayload
 import com.example.data.model.TaskItem
+import com.example.data.model.TaskPlanEntity
+import com.example.data.model.TaskRepeatType
 import com.example.data.repository.AccountingRepository
 import com.example.data.repository.GenericModuleRepository
 import org.json.JSONArray
@@ -69,9 +71,45 @@ object FileHelper {
             obj.put("createdAt", t.createdAt)
             obj.put("isArchived", t.isArchived)
             obj.put("showOnLockScreen", t.showOnLockScreen)
+            obj.put("isWeeklyTask", t.isWeeklyTask)
+            obj.put("cycleNumber", t.cycleNumber)
+            obj.put("planId", t.planId)
+            obj.put("repeatType", t.repeatType)
+            obj.put("streakCount", t.streakCount)
+            if (t.lastCompletedCycleKey.isNotBlank()) {
+                obj.put("lastCompletedCycleKey", t.lastCompletedCycleKey)
+            }
+            obj.put("repeatReminderEnabled", t.repeatReminderEnabled)
+            obj.put("repeatReminderDayOfWeek", t.repeatReminderDayOfWeek)
+            obj.put("repeatReminderHour", t.repeatReminderHour)
+            obj.put("repeatReminderMinute", t.repeatReminderMinute)
+            obj.put("autoPinOnDue", t.autoPinOnDue)
+            val subtasksList = t.getSubtasks()
+            if (subtasksList.isNotEmpty()) {
+                obj.put("subtasks", JSONArray(TaskItem.encodeSubtasksJson(subtasksList)))
+            }
             tasksArray.put(obj)
         }
         return tasksArray
+    }
+
+    fun taskPlansToJsonArray(plans: List<TaskPlanEntity>): JSONArray {
+        val arr = JSONArray()
+        for (p in plans) {
+            arr.put(
+                JSONObject().apply {
+                    put("id", p.id)
+                    put("title", p.title)
+                    put("description", p.description)
+                    put("emoji", p.emoji)
+                    put("categoryTag", p.categoryTag)
+                    put("isArchived", p.isArchived)
+                    put("createdAt", p.createdAt)
+                    put("updatedAt", p.updatedAt)
+                }
+            )
+        }
+        return arr
     }
 
     fun diariesToJsonArray(diaries: List<DiaryEntry>): JSONArray {
@@ -118,6 +156,13 @@ object FileHelper {
             val obj = tasksArray.optJSONObject(i) ?: continue
             val title = obj.optString("title", "")
             if (title.isBlank()) continue
+            val rawSubtasks = obj.optJSONArray("subtasks")?.toString()
+                ?: obj.optString("subtasksJson", "[]")
+            val normalizedSubtasks = TaskItem.encodeSubtasksJson(TaskItem.decodeSubtasksJson(rawSubtasks))
+            val isWeekly = obj.optBoolean("isWeeklyTask", false)
+            val repeatType = obj.optString("repeatType", "").trim().ifEmpty {
+                if (isWeekly) TaskRepeatType.WEEKLY.name else TaskRepeatType.NONE.name
+            }
             tasksList.add(
                 TaskItem(
                     id = 0,
@@ -132,11 +177,46 @@ object FileHelper {
                     categoryTag = obj.optString("categoryTag", "工作"),
                     createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
                     isArchived = obj.optBoolean("isArchived", false),
-                    showOnLockScreen = obj.optBoolean("showOnLockScreen", false)
+                    showOnLockScreen = obj.optBoolean("showOnLockScreen", false),
+                    isWeeklyTask = isWeekly || repeatType == TaskRepeatType.WEEKLY.name,
+                    cycleNumber = obj.optInt("cycleNumber", 1).coerceAtLeast(1),
+                    subtasksJson = normalizedSubtasks,
+                    planId = obj.optLong("planId", 0L),
+                    repeatType = repeatType,
+                    streakCount = obj.optInt("streakCount", 0).coerceAtLeast(0),
+                    lastCompletedCycleKey = obj.optString("lastCompletedCycleKey", ""),
+                    repeatReminderEnabled = obj.optBoolean("repeatReminderEnabled", false),
+                    repeatReminderDayOfWeek = obj.optInt("repeatReminderDayOfWeek", 5).coerceIn(1, 7),
+                    repeatReminderHour = obj.optInt("repeatReminderHour", 20).coerceIn(0, 23),
+                    repeatReminderMinute = obj.optInt("repeatReminderMinute", 0).coerceIn(0, 59),
+                    autoPinOnDue = obj.optBoolean("autoPinOnDue", false)
                 )
             )
         }
         return tasksList
+    }
+
+    fun parseTaskPlansJsonArray(arr: JSONArray): List<TaskPlanEntity> {
+        val list = mutableListOf<TaskPlanEntity>()
+        val now = System.currentTimeMillis()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val title = obj.optString("title", "").trim()
+            if (title.isBlank()) continue
+            list.add(
+                TaskPlanEntity(
+                    id = obj.optLong("id", 0L),
+                    title = title,
+                    description = obj.optString("description", ""),
+                    emoji = obj.optString("emoji", "📘").ifBlank { "📘" },
+                    categoryTag = obj.optString("categoryTag", "学习").ifBlank { "学习" },
+                    isArchived = obj.optBoolean("isArchived", false),
+                    createdAt = obj.optLong("createdAt", now),
+                    updatedAt = obj.optLong("updatedAt", now)
+                )
+            )
+        }
+        return list
     }
 
     fun parseDiariesJsonArray(diariesArray: JSONArray): List<DiaryEntry> {
@@ -195,14 +275,16 @@ object FileHelper {
         accountingBudgets: List<AccountingBudgetEntity> = emptyList(),
         moduleRecords: List<ModuleRecordEntity> = emptyList(),
         modulesObject: JSONObject? = null,
-        customTags: List<String> = emptyList()
+        customTags: List<String> = emptyList(),
+        taskPlans: List<TaskPlanEntity> = emptyList()
     ): String {
         val root = JSONObject()
         root.put("app", "DailyFlow")
-        root.put("schemaVersion", 5)
+        root.put("schemaVersion", 8)
         root.put("exportTimestamp", System.currentTimeMillis())
 
         val tasksArray = tasksToJsonArray(tasks)
+        val taskPlansArray = taskPlansToJsonArray(taskPlans)
         val diariesArray = diariesToJsonArray(diaries)
         val growthArray = growthLogsToJsonArray(growthLogs)
         val accountingArray = AccountingRepository.recordsToJsonArray(accountingRecords)
@@ -230,6 +312,9 @@ object FileHelper {
 
         // Preserve top-level arrays for direct readability and v1/v2/v3/v4 compatibility
         root.put("tasks", tasksArray)
+        if (taskPlansArray.length() > 0) {
+            root.put("taskPlans", taskPlansArray)
+        }
         root.put("diaries", diariesArray)
         root.put("growthLogs", growthArray)
         root.put("accountingRecords", accountingArray)
@@ -243,14 +328,21 @@ object FileHelper {
 
         // Extensible unified modules section
         val resolvedModules = modulesObject ?: JSONObject().apply {
-            put("tasks", JSONObject().put("schemaVersion", 1).put("items", tasksArray))
+            put("tasks", JSONObject().put("schemaVersion", 2).put("items", tasksArray).put("plans", taskPlansArray))
             put("diaries", JSONObject().put("schemaVersion", 1).put("items", diariesArray))
             put("growth_logs", JSONObject().put("schemaVersion", 1).put("items", growthArray))
             put("generic_modules", JSONObject().put("schemaVersion", 1).put("items", moduleRecordsArray))
         }
+        val tasksModuleObj = resolvedModules.optJSONObject("tasks")
+            ?: JSONObject().put("schemaVersion", 2).put("items", tasksArray)
+        tasksModuleObj.put("schemaVersion", 2)
+        tasksModuleObj.put("items", tasksArray)
+        tasksModuleObj.put("plans", taskPlansArray)
+        resolvedModules.put("tasks", tasksModuleObj)
+
         val accountingModuleObj = resolvedModules.optJSONObject("accounting")
-            ?: JSONObject().put("schemaVersion", 2).put("items", accountingArray)
-        accountingModuleObj.put("schemaVersion", 2)
+            ?: JSONObject().put("schemaVersion", 3).put("items", accountingArray)
+        accountingModuleObj.put("schemaVersion", 3)
         accountingModuleObj.put("items", accountingArray)
         accountingModuleObj.put("accounts", accountsArray)
         accountingModuleObj.put("categories", categoriesArray)
@@ -274,6 +366,7 @@ object FileHelper {
         }
 
         val tasksList = resolveArray("tasks", "tasks")?.let { parseTasksJsonArray(it) } ?: emptyList()
+        val taskPlansList = resolveArray("taskPlans", "tasks", "plans")?.let { parseTaskPlansJsonArray(it) } ?: emptyList()
         val diariesList = resolveArray("diaries", "diaries")?.let { parseDiariesJsonArray(it) } ?: emptyList()
         val growthList = resolveArray("growthLogs", "growth_logs")?.let { parseGrowthLogsJsonArray(it) } ?: emptyList()
         val accountingList = resolveArray("accountingRecords", "accounting")?.let {
@@ -306,6 +399,7 @@ object FileHelper {
             schemaVersion = version,
             exportTimestamp = timestamp,
             tasks = tasksList,
+            taskPlans = taskPlansList,
             diaries = diariesList,
             growthLogs = growthList,
             accountingRecords = accountingList,

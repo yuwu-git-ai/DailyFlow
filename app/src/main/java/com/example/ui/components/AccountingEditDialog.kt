@@ -17,14 +17,15 @@ import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -47,6 +48,13 @@ import com.example.util.AmountExpressionParser
 import com.example.util.FileHelper
 import java.util.Calendar
 import java.util.Locale
+import kotlin.math.roundToLong
+
+private enum class KeypadTarget {
+    MAIN,
+    AA_PAID,
+    AA_RECEIVED
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -57,9 +65,7 @@ fun AccountingEditDialog(
     onDismiss: () -> Unit,
     onSaveRecords: (List<AccountingRecord>) -> Unit,
     onAddCustomCategory: (name: String, emoji: String, type: AccountingType) -> Unit = { _, _, _ -> },
-    onQuickAddAccount: (name: String, emoji: String, initialBalanceCents: Long) -> Unit = { _, _, _ -> },
-    onTriggerVoiceInput: (targetField: String) -> Unit,
-    voiceInputResult: Pair<String, String>? = null
+    onQuickAddAccount: (name: String, emoji: String, initialBalanceCents: Long) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current
 
@@ -70,10 +76,34 @@ fun AccountingEditDialog(
     var selectedType by remember {
         mutableStateOf(record?.getAccountingType() ?: AccountingType.EXPENSE)
     }
+    var isAaMode by remember {
+        mutableStateOf(record?.isAaMode == true && record.getAccountingType() == AccountingType.EXPENSE)
+    }
     var amountText by remember {
         mutableStateOf(
-            if (record != null) AccountingRecord.formatCentsToYuan(record.amountCents) else ""
+            if (record != null && !record.isAaMode) AccountingRecord.formatCentsToYuan(record.amountCents) else ""
         )
+    }
+    var aaPaidText by remember {
+        mutableStateOf(
+            if (record != null && record.isAaMode && record.aaTotalPaidCents > 0L) {
+                AccountingRecord.formatCentsToYuan(record.aaTotalPaidCents)
+            } else {
+                ""
+            }
+        )
+    }
+    var aaReceivedText by remember {
+        mutableStateOf(
+            if (record != null && record.isAaMode && record.aaReceivedCents > 0L) {
+                AccountingRecord.formatCentsToYuan(record.aaReceivedCents)
+            } else {
+                ""
+            }
+        )
+    }
+    var keypadTarget by remember {
+        mutableStateOf(if (record?.isAaMode == true) KeypadTarget.AA_PAID else KeypadTarget.MAIN)
     }
     var isBackfill by remember {
         mutableStateOf(record?.isBackfill ?: false)
@@ -94,6 +124,7 @@ fun AccountingEditDialog(
     var selectedTargetAccount by remember {
         mutableStateOf(
             record?.targetAccount?.takeIf { it.isNotBlank() }
+                ?: effectiveAccounts.firstOrNull { it.name == "微信" && it.name != selectedAccount }?.name
                 ?: effectiveAccounts.firstOrNull { it.name != selectedAccount }?.name
                 ?: effectiveAccounts.first().name
         )
@@ -118,14 +149,6 @@ fun AccountingEditDialog(
     var newAccountName by remember { mutableStateOf("") }
     var newAccountBalance by remember { mutableStateOf("") }
 
-    LaunchedEffect(voiceInputResult) {
-        voiceInputResult?.let { (field, text) ->
-            if (field == "accounting_note") {
-                noteText = if (noteText.isBlank()) text else "$noteText $text"
-            }
-        }
-    }
-
     val categories = remember(selectedType, customCategories) {
         val base = when (selectedType) {
             AccountingType.EXPENSE -> AccountingCategories.expenseCategories
@@ -148,42 +171,66 @@ fun AccountingEditDialog(
         if (amountText.isBlank()) null else AmountExpressionParser.parse(amountText)
     }
 
+    val parsedAaPaid = remember(aaPaidText) {
+        if (aaPaidText.isBlank()) null
+        else AmountExpressionParser.parse(aaPaidText).takeIf { it.isValid }?.totalCents
+            ?: AccountingRecord.parseYuanToCents(aaPaidText)
+    }
+    val parsedAaReceived = remember(aaReceivedText) {
+        if (aaReceivedText.isBlank()) 0L
+        else AmountExpressionParser.parse(aaReceivedText).takeIf { it.isValid }?.totalCents
+            ?: AccountingRecord.parseNonNegativeYuanToCents(aaReceivedText)
+    }
+
+    fun getCurrentTargetText(): String = when (keypadTarget) {
+        KeypadTarget.MAIN -> amountText
+        KeypadTarget.AA_PAID -> aaPaidText
+        KeypadTarget.AA_RECEIVED -> aaReceivedText
+    }
+
+    fun setCurrentTargetText(newValue: String) {
+        when (keypadTarget) {
+            KeypadTarget.MAIN -> amountText = newValue
+            KeypadTarget.AA_PAID -> aaPaidText = newValue
+            KeypadTarget.AA_RECEIVED -> aaReceivedText = newValue
+        }
+    }
+
     fun appendKeypadToken(token: String) {
         amountError = null
+        val cur = getCurrentTargetText()
         when (token) {
             "BACKSPACE" -> {
-                if (amountText.isNotEmpty()) {
-                    amountText = amountText.dropLast(1)
+                if (cur.isNotEmpty()) {
+                    setCurrentTargetText(cur.dropLast(1))
                 }
             }
             "CLEAR" -> {
-                amountText = ""
+                setCurrentTargetText("")
                 showParenNoteBar = false
                 parenNoteDraft = ""
             }
             "+", "-" -> {
-                if (amountText.isEmpty()) return
-                val last = amountText.last()
+                if (cur.isEmpty()) return
+                val last = cur.last()
                 if (last == '+' || last == '-' || last == '(') return
-                amountText += token
+                setCurrentTargetText(cur + token)
             }
             "." -> {
-                if (amountText.isEmpty() || amountText.last() == '+' || amountText.last() == '-') {
-                    amountText += "0."
+                if (cur.isEmpty() || cur.last() == '+' || cur.last() == '-') {
+                    setCurrentTargetText(cur + "0.")
                 } else {
-                    val lastSegment = amountText.substringAfterLast('+').substringAfterLast('-')
+                    val lastSegment = cur.substringAfterLast('+').substringAfterLast('-')
                     if (!lastSegment.contains('.') && !lastSegment.contains('(') && !lastSegment.contains(')')) {
-                        amountText += "."
+                        setCurrentTargetText("$cur.")
                     }
                 }
             }
             else -> {
-                // Digit
-                if (amountText.endsWith(")")) {
-                    // Auto-insert '+' before starting a new number right after a parenthesized note
-                    amountText += "+$token"
+                if (cur.endsWith(")")) {
+                    setCurrentTargetText("$cur+$token")
                 } else {
-                    amountText += token
+                    setCurrentTargetText(cur + token)
                 }
             }
         }
@@ -195,20 +242,20 @@ fun AccountingEditDialog(
             showParenNoteBar = false
             return
         }
-        val lastSeg = amountText.substringAfterLast('+').substringAfterLast('-')
+        val cur = getCurrentTargetText()
+        val lastSeg = cur.substringAfterLast('+').substringAfterLast('-')
         val hasNumericPrefix = lastSeg.isNotEmpty() && lastSeg.first().isDigit()
         if (!hasNumericPrefix) {
             amountError = "请先用数字键盘输入金额，再为该笔添加(备注)"
             return
         }
-        // Replace trailing (...) on current term if already present, else append ($clean)
-        val trimmedExpr = if (lastSeg.contains('(') && amountText.endsWith(")")) {
-            val idx = amountText.lastIndexOf('(')
-            amountText.substring(0, idx)
+        val trimmedExpr = if (lastSeg.contains('(') && cur.endsWith(")")) {
+            val idx = cur.lastIndexOf('(')
+            cur.substring(0, idx)
         } else {
-            amountText
+            cur
         }
-        amountText = "$trimmedExpr($clean)"
+        setCurrentTargetText("$trimmedExpr($clean)")
         parenNoteDraft = ""
         showParenNoteBar = false
         amountError = null
@@ -281,6 +328,13 @@ fun AccountingEditDialog(
                                     .clickable {
                                         selectedType = type
                                         showAddCategoryRow = false
+                                        amountError = null
+                                        if (type != AccountingType.EXPENSE) {
+                                            isAaMode = false
+                                            keypadTarget = KeypadTarget.MAIN
+                                        } else if (isAaMode) {
+                                            keypadTarget = KeypadTarget.AA_PAID
+                                        }
                                         if (type == AccountingType.TRANSFER) {
                                             isBackfill = false
                                         }
@@ -316,71 +370,276 @@ fun AccountingEditDialog(
                         }
                     }
 
-                    // Amount / Expression Display Box (editable or keypad driven)
-                    OutlinedTextField(
-                        value = amountText,
-                        onValueChange = { input ->
-                            amountText = input
-                            amountError = null
-                        },
-                        label = { Text("金额 / 带备注算式 (如 10+20(午餐)+30.5)") },
-                        placeholder = { Text("点击下方专属键盘输入：10+20(午餐)+30.5") },
-                        prefix = {
-                            Text(
-                                text = "¥ ",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 18.sp,
-                                color = accentColor
-                            )
-                        },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
-                        singleLine = true,
-                        isError = amountError != null,
-                        supportingText = amountError?.let { { Text(it) } },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("accounting_amount_input"),
-                        shape = RoundedCornerShape(14.dp)
-                    )
-
-                    // Live Expression Preview Banner (shows per-item notes & totals)
-                    if (parsedExpression != null && parsedExpression.isValid &&
-                        (parsedExpression.isMultiAddSplit ||
-                            parsedExpression.splitItems.any { it.itemNote.isNotBlank() } ||
-                            amountText.contains("+") || amountText.contains("-") ||
-                            amountText.contains("＋") || amountText.contains("－"))
-                    ) {
-                        val totalText = AccountingRecord.formatCentsToYuan(parsedExpression.totalCents)
-                        val bannerText = if (record == null && parsedExpression.isMultiAddSplit && selectedType != AccountingType.TRANSFER) {
-                            val itemsText = parsedExpression.splitItems.joinToString(" · ") { item ->
-                                val noteSuffix = if (item.itemNote.isNotBlank()) "(${item.itemNote})" else ""
-                                "¥${AccountingRecord.formatCentsToYuan(item.amountCents)}$noteSuffix"
-                            }
-                            "✨ 拆分为 ${parsedExpression.splitItems.size} 笔：$itemsText（合计 ¥$totalText）"
-                        } else {
-                            val singleNote = parsedExpression.splitItems.firstOrNull()?.itemNote.orEmpty()
-                            val suffix = if (singleNote.isNotBlank()) " · 备注：$singleNote" else ""
-                            "🧮 算式结果：¥$totalText$suffix"
-                        }
+                    // AA Split-Bill Mode Toggle (only under Expense)
+                    if (selectedType == AccountingType.EXPENSE) {
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = accentColor.copy(alpha = 0.10f),
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isAaMode) IndigoPrimary.copy(alpha = 0.12f)
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Group,
+                                        contentDescription = null,
+                                        tint = if (isAaMode) IndigoPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "AA 拼单模式（垫付后收他人转回）",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isAaMode) IndigoPrimary else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "如银行卡实付、微信收对方转账（支持精确或四舍五入），计为一笔净支出",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = isAaMode,
+                                    onCheckedChange = { enabled ->
+                                        isAaMode = enabled
+                                        amountError = null
+                                        if (enabled) {
+                                            if (aaPaidText.isBlank() && amountText.isNotBlank()) {
+                                                aaPaidText = amountText
+                                            }
+                                            if (selectedTargetAccount == selectedAccount || selectedTargetAccount.isBlank()) {
+                                                selectedTargetAccount = effectiveAccounts
+                                                    .firstOrNull { it.name == "微信" && it.name != selectedAccount }?.name
+                                                    ?: effectiveAccounts.firstOrNull { it.name != selectedAccount }?.name
+                                                    ?: selectedAccount
+                                            }
+                                            keypadTarget = KeypadTarget.AA_PAID
+                                        } else {
+                                            if (amountText.isBlank() && aaPaidText.isNotBlank()) {
+                                                amountText = aaPaidText
+                                            }
+                                            keypadTarget = KeypadTarget.MAIN
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("accounting_aa_switch")
+                                )
+                            }
+                        }
+                    }
+
+                    if (!isAaMode) {
+                        // Standard Single / Multi-split Amount Expression Display Box
+                        OutlinedTextField(
+                            value = amountText,
+                            onValueChange = { input ->
+                                amountText = input
+                                amountError = null
+                            },
+                            label = { Text("金额 / 带备注算式 (如 10+20(午餐)+30.5)") },
+                            placeholder = { Text("点击下方专属键盘输入：10+20(午餐)+30.5") },
+                            prefix = {
+                                Text(
+                                    text = "¥ ",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 18.sp,
+                                    color = accentColor
+                                )
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                            singleLine = true,
+                            isError = amountError != null,
+                            supportingText = amountError?.let { { Text(it) } },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("accounting_expression_preview")
+                                .onFocusChanged { if (it.isFocused) keypadTarget = KeypadTarget.MAIN }
+                                .testTag("accounting_amount_input"),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+
+                        // Live Expression Preview Banner
+                        if (parsedExpression != null && parsedExpression.isValid &&
+                            (parsedExpression.isMultiAddSplit ||
+                                parsedExpression.splitItems.any { it.itemNote.isNotBlank() } ||
+                                amountText.contains("+") || amountText.contains("-") ||
+                                amountText.contains("＋") || amountText.contains("－"))
                         ) {
-                            Text(
-                                text = bannerText,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = accentColor,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            val totalText = AccountingRecord.formatCentsToYuan(parsedExpression.totalCents)
+                            val bannerText = if (record == null && parsedExpression.isMultiAddSplit && selectedType != AccountingType.TRANSFER) {
+                                val itemsText = parsedExpression.splitItems.joinToString(" · ") { item ->
+                                    val noteSuffix = if (item.itemNote.isNotBlank()) "(${item.itemNote})" else ""
+                                    "¥${AccountingRecord.formatCentsToYuan(item.amountCents)}$noteSuffix"
+                                }
+                                "✨ 拆分为 ${parsedExpression.splitItems.size} 笔：$itemsText（合计 ¥$totalText）"
+                            } else {
+                                val singleNote = parsedExpression.splitItems.firstOrNull()?.itemNote.orEmpty()
+                                val suffix = if (singleNote.isNotBlank()) " · 备注：$singleNote" else ""
+                                "🧮 算式结果：¥$totalText$suffix"
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = accentColor.copy(alpha = 0.10f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("accounting_expression_preview")
+                            ) {
+                                Text(
+                                    text = bannerText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = accentColor,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        // AA Mode Dual Inputs: Paid Total & Received Reimbursement
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = aaPaidText,
+                                onValueChange = {
+                                    aaPaidText = it
+                                    amountError = null
+                                },
+                                label = { Text("我实付总额 *") },
+                                placeholder = { Text("如 100") },
+                                prefix = {
+                                    Text("¥", fontWeight = FontWeight.Bold, color = Color(0xFFEF4444))
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = Color(0xFFEF4444),
+                                    unfocusedBorderColor = if (keypadTarget == KeypadTarget.AA_PAID) Color(0xFFEF4444) else MaterialTheme.colorScheme.outline
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .onFocusChanged { if (it.isFocused) keypadTarget = KeypadTarget.AA_PAID }
+                                    .testTag("accounting_aa_paid_input"),
+                                shape = RoundedCornerShape(14.dp)
                             )
+
+                            OutlinedTextField(
+                                value = aaReceivedText,
+                                onValueChange = {
+                                    aaReceivedText = it
+                                    amountError = null
+                                },
+                                label = { Text("他人转回金额") },
+                                placeholder = { Text("如 48 或 50") },
+                                prefix = {
+                                    Text("¥", fontWeight = FontWeight.Bold, color = TealSecondary)
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = TealSecondary,
+                                    unfocusedBorderColor = if (keypadTarget == KeypadTarget.AA_RECEIVED) TealSecondary else MaterialTheme.colorScheme.outline
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .onFocusChanged { if (it.isFocused) keypadTarget = KeypadTarget.AA_RECEIVED }
+                                    .testTag("accounting_aa_received_input"),
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                        }
+
+                        // Quick Target Toggle for Keypad + 1-tap AA Split Helpers
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilterChip(
+                                selected = keypadTarget == KeypadTarget.AA_PAID,
+                                onClick = { keypadTarget = KeypadTarget.AA_PAID },
+                                label = { Text("键盘输入：实付", fontSize = 11.sp) },
+                                modifier = Modifier.testTag("accounting_aa_focus_paid")
+                            )
+                            FilterChip(
+                                selected = keypadTarget == KeypadTarget.AA_RECEIVED,
+                                onClick = { keypadTarget = KeypadTarget.AA_RECEIVED },
+                                label = { Text("键盘输入：转回", fontSize = 11.sp) },
+                                modifier = Modifier.testTag("accounting_aa_focus_received")
+                            )
+                        }
+
+                        // 1-Tap AA Calculation Chips
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            val helpers = listOf(
+                                "对半(50%)" to { paid: Long -> paid / 2L },
+                                "3人AA(收2/3)" to { paid: Long -> ((paid * 2.0) / 3.0).roundToLong() },
+                                "4人AA(收3/4)" to { paid: Long -> ((paid * 3.0) / 4.0).roundToLong() }
+                            )
+                            items(helpers) { (label, calcFn) ->
+                                AssistChip(
+                                    onClick = {
+                                        val paidCents = parsedAaPaid
+                                        if (paidCents == null || paidCents <= 0L) {
+                                            amountError = "请先输入我实付总额"
+                                        } else {
+                                            amountError = null
+                                            aaReceivedText = AccountingRecord.formatCentsToYuan(calcFn(paidCents))
+                                            keypadTarget = KeypadTarget.AA_RECEIVED
+                                        }
+                                    },
+                                    label = { Text(label, fontSize = 12.sp) },
+                                    modifier = Modifier.testTag("accounting_aa_helper_$label")
+                                )
+                            }
+                        }
+
+                        if (amountError != null) {
+                            Text(
+                                text = amountError!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+
+                        // Live AA Balance Impact Preview
+                        if (parsedAaPaid != null && parsedAaPaid > 0L && parsedAaReceived != null && parsedAaReceived <= parsedAaPaid) {
+                            val netCents = parsedAaPaid - parsedAaReceived
+                            val receiveAccount = selectedTargetAccount.ifBlank { selectedAccount }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = IndigoPrimary.copy(alpha = 0.10f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("accounting_aa_preview")
+                            ) {
+                                Text(
+                                    text = "👥 实付(${selectedAccount}) -¥${AccountingRecord.formatCentsToYuan(parsedAaPaid)} · " +
+                                        "收回($receiveAccount) +¥${AccountingRecord.formatCentsToYuan(parsedAaReceived)} → " +
+                                        "记为一笔净支出 ¥${AccountingRecord.formatCentsToYuan(netCents)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = IndigoPrimary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
                         }
                     }
 
                     // Inline Parenthesized Note Composer triggered by "(备注)" key
-                    AnimatedVisibility(visible = showParenNoteBar) {
+                    AnimatedVisibility(visible = showParenNoteBar && !isAaMode) {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = IndigoPrimary.copy(alpha = 0.08f),
@@ -492,12 +751,17 @@ fun AccountingEditDialog(
                                                 .testTag("accounting_key_$tagSuffix")
                                                 .clickable {
                                                     if (isParen) {
-                                                        val lastSeg = amountText.substringAfterLast('+').substringAfterLast('-')
-                                                        if (lastSeg.isEmpty() || !lastSeg.first().isDigit()) {
-                                                            amountError = "请先输入金额数字，再点 (备注)"
+                                                        if (isAaMode) {
+                                                            amountError = "AA 模式下请在下方的「整单补充备注」填写备注"
                                                         } else {
-                                                            amountError = null
-                                                            showParenNoteBar = !showParenNoteBar
+                                                            val cur = getCurrentTargetText()
+                                                            val lastSeg = cur.substringAfterLast('+').substringAfterLast('-')
+                                                            if (lastSeg.isEmpty() || !lastSeg.first().isDigit()) {
+                                                                amountError = "请先输入金额数字，再点 (备注)"
+                                                            } else {
+                                                                amountError = null
+                                                                showParenNoteBar = !showParenNoteBar
+                                                            }
                                                         }
                                                     } else {
                                                         appendKeypadToken(key)
@@ -705,7 +969,11 @@ fun AccountingEditDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (selectedType == AccountingType.TRANSFER) "转出账户" else "支付 / 收款账户",
+                            text = when {
+                                selectedType == AccountingType.TRANSFER -> "转出账户"
+                                isAaMode -> "我付款的账户（实付扣款）"
+                                else -> "支付 / 收款账户"
+                            },
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold
                         )
@@ -785,17 +1053,22 @@ fun AccountingEditDialog(
                         }
                     }
 
-                    if (selectedType == AccountingType.TRANSFER) {
+                    if (selectedType == AccountingType.TRANSFER || isAaMode) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(18.dp))
+                            Icon(
+                                imageVector = if (isAaMode) Icons.Default.Group else Icons.Default.SwapHoriz,
+                                contentDescription = null,
+                                tint = if (isAaMode) TealSecondary else IndigoPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
                             Text(
-                                text = "转入目标账户",
+                                text = if (isAaMode) "对方转回至收款账户（收回入账）" else "转入目标账户",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = IndigoPrimary
+                                color = if (isAaMode) TealSecondary else IndigoPrimary
                             )
                         }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -805,7 +1078,10 @@ fun AccountingEditDialog(
                                     onClick = { selectedTargetAccount = acc.name },
                                     label = { Text("${acc.emoji} ${acc.name}") },
                                     shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.testTag("accounting_target_account_${acc.name}")
+                                    modifier = Modifier.testTag(
+                                        if (isAaMode) "accounting_aa_receive_account_${acc.name}"
+                                        else "accounting_target_account_${acc.name}"
+                                    )
                                 )
                             }
                         }
@@ -876,14 +1152,9 @@ fun AccountingEditDialog(
                     OutlinedTextField(
                         value = noteText,
                         onValueChange = { noteText = it },
-                        label = { Text("整单补充备注 (可选，若算式未填备注时作为默认备注)") },
+                        label = { Text("整单补充备注 (可选)") },
                         placeholder = { Text("例如：和朋友聚餐") },
                         singleLine = true,
-                        trailingIcon = {
-                            IconButton(onClick = { onTriggerVoiceInput("accounting_note") }) {
-                                Icon(Icons.Default.Mic, contentDescription = "语音输入备注", tint = IndigoPrimary)
-                            }
-                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("accounting_note_input"),
@@ -909,6 +1180,45 @@ fun AccountingEditDialog(
                     }
                     Button(
                         onClick = {
+                            val baseTs = record?.timestamp ?: System.currentTimeMillis()
+                            val globalNote = noteText.trim()
+                            val effectiveBackfill = if (selectedType == AccountingType.TRANSFER) false else isBackfill
+
+                            if (selectedType == AccountingType.EXPENSE && isAaMode) {
+                                val paidCents = parsedAaPaid
+                                if (paidCents == null || paidCents <= 0L) {
+                                    amountError = "请输入大于 0 的我实付总额"
+                                    return@Button
+                                }
+                                val receivedCents = parsedAaReceived
+                                if (receivedCents == null || receivedCents < 0L) {
+                                    amountError = "请输入有效的对方转回金额（不填默认为 0）"
+                                    return@Button
+                                }
+                                if (receivedCents > paidCents) {
+                                    amountError = "他人转回金额不能大于您实付总额"
+                                    return@Button
+                                }
+                                val netCents = paidCents - receivedCents
+                                val aaRecord = AccountingRecord(
+                                    id = record?.id ?: 0L,
+                                    type = AccountingType.EXPENSE.name,
+                                    amountCents = netCents,
+                                    category = selectedCategory,
+                                    account = selectedAccount,
+                                    targetAccount = selectedTargetAccount.ifBlank { selectedAccount },
+                                    note = globalNote,
+                                    dateString = dateString,
+                                    timestamp = baseTs,
+                                    isBackfill = effectiveBackfill,
+                                    isAaMode = true,
+                                    aaTotalPaidCents = paidCents,
+                                    aaReceivedCents = receivedCents
+                                )
+                                onSaveRecords(listOf(aaRecord))
+                                return@Button
+                            }
+
                             val parsed = AmountExpressionParser.parse(amountText)
                             if (!parsed.isValid) {
                                 amountError = parsed.errorMessage ?: "请输入大于 0 的有效金额"
@@ -918,10 +1228,6 @@ fun AccountingEditDialog(
                                 amountError = "转出账户与转入账户不能相同"
                                 return@Button
                             }
-
-                            val baseTs = record?.timestamp ?: System.currentTimeMillis()
-                            val globalNote = noteText.trim()
-                            val effectiveBackfill = if (selectedType == AccountingType.TRANSFER) false else isBackfill
 
                             val recordsToSave = if (record == null && parsed.isMultiAddSplit && selectedType != AccountingType.TRANSFER) {
                                 parsed.splitItems.mapIndexed { idx, term ->
@@ -962,7 +1268,10 @@ fun AccountingEditDialog(
                                         note = resolvedNote,
                                         dateString = dateString,
                                         timestamp = baseTs,
-                                        isBackfill = effectiveBackfill
+                                        isBackfill = effectiveBackfill,
+                                        isAaMode = false,
+                                        aaTotalPaidCents = 0L,
+                                        aaReceivedCents = 0L
                                     )
                                 )
                             }
@@ -975,13 +1284,14 @@ fun AccountingEditDialog(
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = accentColor)
                     ) {
-                        val splitCount = if (record == null && parsedExpression?.isValid == true &&
+                        val splitCount = if (!isAaMode && record == null && parsedExpression?.isValid == true &&
                             parsedExpression.isMultiAddSplit && selectedType != AccountingType.TRANSFER
                         ) {
                             parsedExpression.splitItems.size
                         } else 1
                         Text(
                             text = when {
+                                isAaMode && selectedType == AccountingType.EXPENSE -> "保存 AA 支出"
                                 splitCount > 1 -> "拆成 $splitCount 笔保存"
                                 isBackfill && selectedType != AccountingType.TRANSFER -> "保存补账"
                                 else -> "保存记录"

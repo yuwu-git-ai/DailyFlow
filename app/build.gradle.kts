@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.dailytaskjournal.qvknrt"
     minSdk = 24
     targetSdk = 36
-    versionCode = 13
-    versionName = "2.6"
+    versionCode = 16
+    versionName = "2.9"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
